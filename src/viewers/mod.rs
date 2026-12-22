@@ -1,0 +1,61 @@
+pub mod hex_view;
+pub mod json_view;
+pub mod log_view;
+pub mod markdown_view;
+pub mod table_view;
+pub mod text_editor;
+
+use crate::document::{Document, FileKind, ViewMode};
+use crate::theme::Theme;
+use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, Styled, div, px};
+
+pub struct ViewerCallbacks {
+    pub on_format_json: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
+    pub on_minify_json: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
+    pub on_hex_prev: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
+    pub on_hex_next: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
+    pub on_log_filter: Box<dyn Fn(Option<String>, &mut gpui::Window, &mut gpui::App)>,
+}
+
+pub fn render_document_view(
+    doc: &Document,
+    theme: &Theme,
+    is_editor_focused: bool,
+    scroll_offset: usize,
+    cb: ViewerCallbacks,
+) -> AnyElement {
+    match doc.view_mode {
+        ViewMode::Hex => hex_view::render_hex_view(doc, theme, cb.on_hex_prev, cb.on_hex_next),
+        ViewMode::Raw => text_editor::render_text_editor(doc, theme, is_editor_focused, scroll_offset),
+        ViewMode::Preview => render_preview(doc, theme, is_editor_focused, scroll_offset, cb),
+        ViewMode::Split => {
+            let left = text_editor::render_text_editor(doc, theme, is_editor_focused, scroll_offset);
+            let right = render_preview(doc, theme, false, scroll_offset, cb);
+            div()
+                .flex()
+                .flex_row()
+                .size_full()
+                .child(div().flex_1().h_full().child(left))
+                .child(div().w(px(1.0)).h_full().bg(theme.border))
+                .child(div().flex_1().h_full().child(right))
+                .into_any_element()
+        }
+    }
+}
+
+fn render_preview(
+    doc: &Document,
+    theme: &Theme,
+    is_editor_focused: bool,
+    scroll_offset: usize,
+    cb: ViewerCallbacks,
+) -> AnyElement {
+    match doc.kind {
+        FileKind::Markdown => markdown_view::render_markdown_view(doc, theme),
+        FileKind::Json => json_view::render_json_view(doc, theme, cb.on_format_json, cb.on_minify_json),
+        FileKind::Csv | FileKind::Tsv => table_view::render_table_view(doc, theme),
+        FileKind::Log => log_view::render_log_view(doc, theme, cb.on_log_filter),
+        FileKind::Binary => hex_view::render_hex_view(doc, theme, cb.on_hex_prev, cb.on_hex_next),
+        _ => text_editor::render_text_editor(doc, theme, is_editor_focused, scroll_offset),
+    }
+}

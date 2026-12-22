@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target/
+*.pdb
+
+# Temp / screenshot / debug outputs
+*.tmp
+*.log
+*.png
+*.bmp
+*.jpg
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/
