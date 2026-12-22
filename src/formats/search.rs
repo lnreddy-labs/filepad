@@ -28,12 +28,18 @@ pub fn find_matches_limited(
 
     let mut matches = Vec::new();
     let mut line_start_offset = 0usize;
+    let bytes = text.as_bytes();
+    let mut line_idx = 0usize;
 
-    for (line_idx, raw_line) in text.split('\n').enumerate() {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+    loop {
         if matches.len() >= max_matches {
             break;
         }
+        let line_end_offset = bytes[line_start_offset..]
+            .iter()
+            .position(|&b| b == b'\n' || b == b'\r')
+            .map_or(bytes.len(), |rel| line_start_offset + rel);
+        let line = &text[line_start_offset..line_end_offset];
 
         if case_sensitive {
             let mut search_from = 0usize;
@@ -78,8 +84,17 @@ pub fn find_matches_limited(
             }
         }
 
-        // Advance past this segment plus the `\n` byte.
-        line_start_offset += raw_line.len() + 1;
+        if line_end_offset >= bytes.len() {
+            break;
+        }
+        line_start_offset = if bytes[line_end_offset] == b'\r'
+            && bytes.get(line_end_offset + 1) == Some(&b'\n')
+        {
+            line_end_offset + 2
+        } else {
+            line_end_offset + 1
+        };
+        line_idx += 1;
     }
 
     matches
@@ -148,5 +163,18 @@ mod tests {
         assert_eq!(next_match_index(2, 3), 0);
         assert_eq!(prev_match_index(0, 3), 2);
         assert_eq!(prev_match_index(0, 0), 0);
+    }
+
+    #[test]
+    fn handles_pure_cr_line_endings() {
+        let text = "alpha\rbeta\rBeta gamma";
+        let hits = find_matches(text, "beta", false);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].line, 2);
+        assert_eq!(hits[0].col, 1);
+        assert_eq!(&text[hits[0].byte_start..hits[0].byte_end], "beta");
+        assert_eq!(hits[1].line, 3);
+        assert_eq!(hits[1].col, 1);
+        assert_eq!(&text[hits[1].byte_start..hits[1].byte_end], "Beta");
     }
 }

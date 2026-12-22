@@ -13,7 +13,7 @@ pub enum MarkdownBlock {
 
 /// Parse Markdown text into block-level AST nodes.
 pub fn parse_markdown(text: &str) -> Vec<MarkdownBlock> {
-    let lines: Vec<&str> = text.lines().collect();
+    let lines: Vec<&str> = crate::document::split_lines_cr_aware(text);
     let mut blocks = Vec::new();
     let mut i = 0usize;
 
@@ -315,5 +315,19 @@ fn main() {}
         let blocks = parse_markdown("```py\nprint(1)");
         assert_eq!(blocks.len(), 1);
         assert!(matches!(blocks[0], MarkdownBlock::CodeBlock { .. }));
+    }
+
+    #[test]
+    fn handles_pure_cr_markdown() {
+        let md = "# Heading\r\rParagraph line\r- item\r";
+        let blocks = parse_markdown(md);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(
+            blocks[0],
+            MarkdownBlock::Heading {
+                level: 1,
+                text: "Heading".to_string()
+            }
+        );
     }
 }

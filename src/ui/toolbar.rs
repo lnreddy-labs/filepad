@@ -2,12 +2,15 @@ use crate::document::{Document, FileKind, ViewMode};
 use crate::theme::Theme;
 use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
+pub type ToolbarAction = Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>;
+pub type ToolbarModeAction = Box<dyn Fn(ViewMode, &mut gpui::Window, &mut gpui::App)>;
+
 pub struct ToolbarCallbacks {
-    pub on_open: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_save: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_format: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_copy: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_mode: Box<dyn Fn(ViewMode, &mut gpui::Window, &mut gpui::App)>,
+    pub on_open: ToolbarAction,
+    pub on_save: ToolbarAction,
+    pub on_format: ToolbarAction,
+    pub on_copy: ToolbarAction,
+    pub on_mode: ToolbarModeAction,
 }
 
 pub fn render_toolbar(
@@ -20,7 +23,7 @@ pub fn render_toolbar(
         .unwrap_or_else(|| "Filepad — No file open".to_string());
 
     let can_format = doc
-        .map(|d| matches!(d.kind, FileKind::Json))
+        .map(|d| matches!(d.kind, FileKind::Json | FileKind::Xml | FileKind::Yaml | FileKind::Toml))
         .unwrap_or(false);
 
     let active_mode = doc.map(|d| d.view_mode);
@@ -79,7 +82,7 @@ pub fn render_toolbar(
     let action_btn = |id: &'static str,
                       label: &'static str,
                       enabled: bool,
-                      handler: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>| {
+                      handler: ToolbarAction| {
         let base = div()
             .id(id)
             .px(px(9.0))

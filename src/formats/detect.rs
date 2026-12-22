@@ -35,11 +35,7 @@ pub fn is_binary_bytes(bytes: &[u8]) -> bool {
         .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x0C | 0x08 | 0x1B))
         .count();
 
-    if sample.len() >= 16 && (control_count * 100) / sample.len() > 30 {
-        return true;
-    }
-
-    false
+    sample.len() >= 16 && (control_count * 100) / sample.len() > 30
 }
 
 /// Returns `Some(Encoding::Utf16Le)` or `Some(Encoding::Utf16Be)` if a BOM-less sample strongly
@@ -112,17 +108,17 @@ pub fn detect_file_kind(path: Option<&Path>, text: &str, is_binary: bool) -> Fil
         return FileKind::Binary;
     }
 
-    if let Some(p) = path {
-        if let Some(kind) = detect_by_path(p) {
-            // For `.txt` or unknown, fall through to content sniffing if it looks strongly structured.
-            if !matches!(kind, FileKind::PlainText) {
-                return kind;
-            }
-            if let Some(sniffed) = sniff_content(text) {
-                return sniffed;
-            }
+    if let Some(p) = path
+        && let Some(kind) = detect_by_path(p)
+    {
+        // For `.txt` or unknown, fall through to content sniffing if it looks strongly structured.
+        if !matches!(kind, FileKind::PlainText) {
             return kind;
         }
+        if let Some(sniffed) = sniff_content(text) {
+            return sniffed;
+        }
+        return kind;
     }
 
     if let Some(shebang_kind) = detect_by_shebang(text) {
@@ -225,12 +221,11 @@ fn sniff_content(text: &str) -> Option<FileKind> {
     }
 
     // 1. JSON check (only if it starts like JSON).
-    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+    if ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
     {
-        if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
-            return Some(FileKind::Json);
-        }
+        return Some(FileKind::Json);
     }
 
     // 2. XML / HTML check.
@@ -283,15 +278,9 @@ fn sniff_content(text: &str) -> Option<FileKind> {
     // 5. Markdown heuristic.
     let mut md_score = 0usize;
     for line in &sample_lines {
-        if line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ") {
+        if line.starts_with("# ") || line.starts_with("## ") || line.starts_with("### ") || line.starts_with("```") || line.starts_with("~~~") {
             md_score += 2;
-        } else if line.starts_with("```") || line.starts_with("~~~") {
-            md_score += 2;
-        } else if line.starts_with("- ") || line.starts_with("* ") {
-            md_score += 1;
-        } else if line.starts_with("> ") {
-            md_score += 1;
-        } else if line.contains("](") {
+        } else if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("> ") || line.contains("](") {
             md_score += 1;
         }
     }

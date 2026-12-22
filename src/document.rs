@@ -1,6 +1,61 @@
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1252};
 use std::path::PathBuf;
 
+/// Maximum number of undo snapshots retained per document.
+pub const MAX_UNDO_HISTORY: usize = 200;
+
+/// File size threshold (10 MB) above which a large-file warning is attached.
+pub const LARGE_FILE_WARNING_BYTES: usize = 10 * 1024 * 1024;
+
+/// Saved text and cursor state for undo/redo history.
+#[derive(Debug, Clone)]
+pub struct EditSnapshot {
+    pub text: String,
+    pub line_ending: LineEnding,
+    pub cursor_line: usize,
+    pub cursor_col: usize,
+}
+
+/// Split text into lines handling CRLF (`\r\n`), pure CR (`\r`), and LF (`\n`).
+pub fn split_lines_cr_aware(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return vec![""];
+    }
+    let bytes = text.as_bytes();
+    let mut lines = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            lines.push(&text[start..i]);
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            start = i;
+        } else if bytes[i] == b'\n' {
+            lines.push(&text[start..i]);
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+fn clamp_char_boundary(text: &str, idx: usize) -> usize {
+    let mut i = idx.min(text.len());
+    while i > 0 && !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
 /// Detected or user-selected format category for a document.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum FileKind {
@@ -348,6 +403,17 @@ pub struct Document {
     pub search_match_index: usize,
     pub hex_page: usize,
     pub log_filter: Option<String>,
+    /// Monotonically incremented whenever content, kind, encoding, or line ending changes.
+    /// Viewers can key parsed-view caches on `(doc.id, doc.revision)`.
+    pub revision: u64,
+    /// Bounded undo stack storing snapshots before edits.
+    pub undo_stack: Vec<EditSnapshot>,
+    /// Redo stack populated by `undo()`.
+    pub redo_stack: Vec<EditSnapshot>,
+    /// Anchor `(line, col)` for active text selection, if any.
+    pub selection_anchor: Option<(usize, usize)>,
+    /// Optional warning banner message for very large files.
+    pub file_size_warning: Option<String>,
 }
 
 impl Document {
@@ -371,6 +437,11 @@ impl Document {
             search_match_index: 0,
             hex_page: 0,
             log_filter: None,
+            revision: 0,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            selection_anchor: None,
+            file_size_warning: None,
         }
     }
 
@@ -391,6 +462,14 @@ impl Document {
             .unwrap_or_else(|| format!("Untitled-{id}"));
         let read_only = kind.is_binary();
         let view_mode = kind.default_view_mode();
+        let file_size_warning = if raw_bytes.len() > LARGE_FILE_WARNING_BYTES {
+            Some(format!(
+                "Large file ({}) — editing and preview may be limited.",
+                Self::format_size(raw_bytes.len())
+            ))
+        } else {
+            None
+        };
         Self {
             id,
             path,
@@ -410,6 +489,11 @@ impl Document {
             search_match_index: 0,
             hex_page: 0,
             log_filter: None,
+            revision: 0,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            selection_anchor: None,
+            file_size_warning,
         }
     }
 
@@ -432,11 +516,12 @@ impl Document {
         }
     }
 
+    /// Count lines handling CRLF (`\r\n`), pure CR (`\r`), and LF (`\n`).
     pub fn line_count(&self) -> usize {
         if self.text.is_empty() {
             1
         } else {
-            self.text.lines().count()
+            split_lines_cr_aware(&self.text).len()
         }
     }
 
@@ -448,10 +533,136 @@ impl Document {
         self.text.split_whitespace().count()
     }
 
+    pub fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    pub fn set_kind(&mut self, kind: FileKind) {
+        if self.kind != kind {
+            self.kind = kind;
+            self.bump_revision();
+        }
+    }
+
     pub fn set_text(&mut self, text: String) {
         self.line_ending = LineEnding::detect(&text);
         self.text = text;
         self.dirty = true;
+        self.bump_revision();
+    }
+
+    /// Insert `s` in place at `byte_idx` (clamped to a valid UTF-8 char boundary)
+    /// without cloning the entire document buffer.
+    pub fn insert_str_at(&mut self, byte_idx: usize, s: &str) {
+        let idx = clamp_char_boundary(&self.text, byte_idx);
+        self.text.insert_str(idx, s);
+        if s.contains('\n') || s.contains('\r') {
+            self.line_ending = LineEnding::detect(&self.text);
+        }
+        self.dirty = true;
+        self.bump_revision();
+    }
+
+    /// Delete bytes in `[start..end]` (clamped to valid UTF-8 char boundaries)
+    /// in place without cloning the entire document buffer. Returns removed text.
+    pub fn delete_range(&mut self, start: usize, end: usize) -> String {
+        let a = clamp_char_boundary(&self.text, start.min(end));
+        let b = clamp_char_boundary(&self.text, start.max(end));
+        if a == b {
+            return String::new();
+        }
+        let removed: String = self.text.drain(a..b).collect();
+        if removed.contains('\n') || removed.contains('\r') {
+            self.line_ending = LineEnding::detect(&self.text);
+        }
+        self.dirty = true;
+        self.bump_revision();
+        removed
+    }
+
+    /// Capture the current document text and cursor position onto the undo stack.
+    /// Call before mutating `self.text` so `undo()` can restore it cleanly.
+    pub fn push_undo(&mut self) {
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(EditSnapshot {
+            text: self.text.clone(),
+            line_ending: self.line_ending,
+            cursor_line: self.cursor_line,
+            cursor_col: self.cursor_col,
+        });
+        self.redo_stack.clear();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    /// Restore the most recent undo snapshot. Returns `true` if a snapshot was applied.
+    pub fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        if self.redo_stack.len() >= MAX_UNDO_HISTORY {
+            self.redo_stack.remove(0);
+        }
+        self.redo_stack.push(EditSnapshot {
+            text: std::mem::replace(&mut self.text, prev.text),
+            line_ending: std::mem::replace(&mut self.line_ending, prev.line_ending),
+            cursor_line: std::mem::replace(&mut self.cursor_line, prev.cursor_line),
+            cursor_col: std::mem::replace(&mut self.cursor_col, prev.cursor_col),
+        });
+        self.selection_anchor = None;
+        self.dirty = true;
+        self.bump_revision();
+        true
+    }
+
+    /// Re-apply the most recently undone snapshot. Returns `true` if a snapshot was applied.
+    pub fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(EditSnapshot {
+            text: std::mem::replace(&mut self.text, next.text),
+            line_ending: std::mem::replace(&mut self.line_ending, next.line_ending),
+            cursor_line: std::mem::replace(&mut self.cursor_line, next.cursor_line),
+            cursor_col: std::mem::replace(&mut self.cursor_col, next.cursor_col),
+        });
+        self.selection_anchor = None;
+        self.dirty = true;
+        self.bump_revision();
+        true
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selection_anchor = None;
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.selection_range().is_some()
+    }
+
+    /// Return the ordered selection range `((start_line, start_col), (end_line, end_col))`
+    /// if an active non-empty selection exists.
+    pub fn selection_range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let anchor = self.selection_anchor?;
+        let cursor = (self.cursor_line, self.cursor_col);
+        if anchor == cursor {
+            None
+        } else if anchor < cursor {
+            Some((anchor, cursor))
+        } else {
+            Some((cursor, anchor))
+        }
     }
 
     pub fn convert_line_ending(&mut self, target: LineEnding) {
@@ -464,13 +675,18 @@ impl Document {
             self.text = LineEnding::convert(&self.text, normalized);
             self.line_ending = normalized;
             self.dirty = true;
+            self.bump_revision();
         }
     }
 
+    /// Set the target save encoding for this document.
+    /// Note: this changes the encoding used on save (`to_save_bytes()`) rather than
+    /// re-decoding `raw_bytes`.
     pub fn set_encoding(&mut self, encoding: Encoding) {
         if self.encoding != encoding {
             self.encoding = encoding;
             self.dirty = true;
+            self.bump_revision();
         }
     }
 
@@ -489,6 +705,7 @@ impl Document {
         self.raw_bytes = self.to_save_bytes();
         self.path = Some(path);
         self.dirty = false;
+        self.bump_revision();
     }
 
     pub fn format_size(bytes: usize) -> String {

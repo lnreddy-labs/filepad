@@ -2,11 +2,13 @@ use crate::document::Document;
 use crate::theme::Theme;
 use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
+pub type StatusBarAction = Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>;
+
 pub struct StatusBarCallbacks {
-    pub on_cycle_encoding: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_cycle_line_ending: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_toggle_theme: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_toggle_find: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
+    pub on_cycle_encoding: StatusBarAction,
+    pub on_cycle_line_ending: StatusBarAction,
+    pub on_toggle_theme: StatusBarAction,
+    pub on_toggle_find: StatusBarAction,
 }
 
 pub fn render_status_bar(

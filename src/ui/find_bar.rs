@@ -1,6 +1,8 @@
 use crate::theme::Theme;
 use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 
+pub type FindBarAction = Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>;
+
 pub struct FindBarState<'a> {
     pub query: &'a str,
     pub case_sensitive: bool,
@@ -10,11 +12,11 @@ pub struct FindBarState<'a> {
 }
 
 pub struct FindBarCallbacks {
-    pub on_toggle_case: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_prev: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_next: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_close: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
-    pub on_clear: Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>,
+    pub on_toggle_case: FindBarAction,
+    pub on_prev: FindBarAction,
+    pub on_next: FindBarAction,
+    pub on_close: FindBarAction,
+    pub on_clear: FindBarAction,
 }
 
 pub fn render_find_bar(state: FindBarState<'_>, cb: FindBarCallbacks) -> AnyElement {

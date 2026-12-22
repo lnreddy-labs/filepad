@@ -1,10 +1,13 @@
 use crate::document::Document;
 use crate::formats::{JsonNodeKind, flatten_json, validate_json};
 use crate::theme::Theme;
+use crate::viewers::cache::CachedJson;
 use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use std::borrow::Cow;
 
 pub fn render_json_view<FFormat, FMinify>(
     doc: &Document,
+    cached: Option<&CachedJson>,
     theme: &Theme,
     on_format: FFormat,
     on_minify: FMinify,
@@ -13,13 +16,23 @@ where
     FFormat: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     FMinify: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 {
-    let validation = validate_json(&doc.text);
+    let data: Cow<'_, CachedJson> = match cached {
+        Some(c) => Cow::Borrowed(c),
+        None => Cow::Owned(CachedJson {
+            validation: validate_json(&doc.text),
+            tree: flatten_json(&doc.text, 500),
+        }),
+    };
+    let validation = &data.validation;
 
     let status_text = if validation.is_valid {
         let s = &validation.stats;
+        let key_word = if s.keys == 1 { "key" } else { "keys" };
+        let obj_word = if s.objects == 1 { "object" } else { "objects" };
+        let arr_word = if s.arrays == 1 { "array" } else { "arrays" };
         format!(
-            "Valid JSON  ·  {} keys  ·  {} objects  ·  {} arrays  ·  depth {}",
-            s.keys, s.objects, s.arrays, s.max_depth
+            "Valid JSON  ·  {} {}  ·  {} {}  ·  {} {}  ·  depth {}",
+            s.keys, key_word, s.objects, obj_word, s.arrays, arr_word, s.max_depth
         )
     } else if let Some(err) = &validation.error {
         format!(
@@ -96,7 +109,7 @@ where
         .p(px(14.0))
         .font_family("Consolas");
 
-    match flatten_json(&doc.text, 500) {
+    match &data.tree {
         Ok(rows) => {
             for row_data in rows {
                 let indent = px((row_data.depth as f32) * 16.0);
@@ -114,7 +127,7 @@ where
                     .gap(px(6.0))
                     .pl(indent)
                     .text_xs();
-                if let Some(k) = row_data.key {
+                if let Some(k) = &row_data.key {
                     row = row.child(
                         div()
                             .text_color(theme.syn_key)
@@ -124,7 +137,7 @@ where
                 row = row.child(
                     div()
                         .text_color(val_color)
-                        .child(SharedString::from(row_data.preview)),
+                        .child(SharedString::from(row_data.preview.clone())),
                 );
                 body = body.child(row);
             }

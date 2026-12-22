@@ -66,7 +66,7 @@ pub fn parse_log(text: &str) -> ParsedLog {
     let mut lines = Vec::new();
     let mut summary = LogSummary::default();
 
-    for (idx, raw) in text.lines().enumerate() {
+    for (idx, raw) in crate::document::split_lines_cr_aware(text).into_iter().enumerate() {
         let (level, timestamp) = classify_log_line(raw);
         summary.total += 1;
         match level {
@@ -201,5 +201,14 @@ plain continuation line
         assert_eq!(parsed.lines[2].timestamp.as_deref(), Some("10:15:32"));
         assert_eq!(filter_log_lines(&parsed, Some("ERROR")).len(), 1);
         assert_eq!(filter_log_lines(&parsed, Some("ALL")).len(), 5);
+    }
+
+    #[test]
+    fn handles_pure_cr_log_lines() {
+        let raw = "10:00:00 INFO one\r10:00:01 ERROR two\r";
+        let parsed = parse_log(raw);
+        assert_eq!(parsed.summary.total, 2);
+        assert_eq!(parsed.summary.info, 1);
+        assert_eq!(parsed.summary.error, 1);
     }
 }

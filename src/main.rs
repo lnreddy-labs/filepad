@@ -1,5 +1,8 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 pub mod document;
 pub mod formats;
+pub mod session;
 pub mod theme;
 pub mod ui;
 pub mod viewers;

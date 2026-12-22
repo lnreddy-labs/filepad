@@ -1,14 +1,23 @@
 use crate::document::Document;
-use crate::formats::{LogLevel, filter_log_lines, parse_log};
+use crate::formats::{LogLevel, ParsedLog, filter_log_lines, parse_log};
 use crate::theme::Theme;
 use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use std::borrow::Cow;
 
-pub fn render_log_view<FFilter>(doc: &Document, theme: &Theme, on_filter: FFilter) -> AnyElement
+pub fn render_log_view<FFilter>(
+    doc: &Document,
+    cached: Option<&ParsedLog>,
+    theme: &Theme,
+    on_filter: FFilter,
+) -> AnyElement
 where
     FFilter: Fn(Option<String>, &mut gpui::Window, &mut gpui::App) + 'static,
 {
     let on_filter = std::rc::Rc::new(on_filter);
-    let parsed = parse_log(&doc.text);
+    let parsed: Cow<'_, ParsedLog> = match cached {
+        Some(p) => Cow::Borrowed(p),
+        None => Cow::Owned(parse_log(&doc.text)),
+    };
     let s = &parsed.summary;
 
     let active_filter = doc.log_filter.as_deref();

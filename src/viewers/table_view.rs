@@ -1,15 +1,25 @@
 use crate::document::{Document, FileKind};
-use crate::formats::{parse_table, sniff_delimiter};
+use crate::formats::{TableData, parse_table, sniff_delimiter};
 use crate::theme::Theme;
 use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use std::borrow::Cow;
 
-pub fn render_table_view(doc: &Document, theme: &Theme) -> AnyElement {
-    let delim = if doc.kind == FileKind::Tsv {
-        '\t'
-    } else {
-        sniff_delimiter(&doc.text)
+pub fn render_table_view(
+    doc: &Document,
+    cached: Option<&TableData>,
+    theme: &Theme,
+) -> AnyElement {
+    let table: Cow<'_, TableData> = match cached {
+        Some(t) => Cow::Borrowed(t),
+        None => {
+            let delim = if doc.kind == FileKind::Tsv {
+                '\t'
+            } else {
+                sniff_delimiter(&doc.text)
+            };
+            Cow::Owned(parse_table(&doc.text, Some(delim), 300))
+        }
     };
-    let table = parse_table(&doc.text, Some(delim), 300);
 
     if table.headers.is_empty() && table.rows.is_empty() {
         return div()

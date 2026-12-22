@@ -7,6 +7,7 @@ pub mod json;
 pub mod log;
 pub mod markdown;
 pub mod search;
+pub mod structured;
 pub mod table;
 
 use std::path::Path;
@@ -26,6 +27,10 @@ pub use log::{LogLevel, LogLine, LogSummary, ParsedLog, classify_log_line, filte
 pub use markdown::{MarkdownBlock, parse_markdown};
 pub use search::{
     SearchMatch, find_matches, find_matches_limited, next_match_index, prev_match_index,
+};
+pub use structured::{
+    StructuredError, StructuredValidation, pretty_print_toml, pretty_print_xml, pretty_print_yaml,
+    validate_toml, validate_xml, validate_yaml,
 };
 pub use table::{ColumnKind, ColumnStats, TableData, parse_csv, parse_table, parse_tsv, sniff_delimiter};
 

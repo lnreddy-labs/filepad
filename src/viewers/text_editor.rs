@@ -1,4 +1,4 @@
-use crate::document::{Document, FileKind};
+use crate::document::{Document, FileKind, split_lines_cr_aware};
 use crate::formats::{TokenKind, tokenize_line};
 use crate::theme::Theme;
 use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
@@ -31,7 +31,8 @@ fn token_color(kind: TokenKind, theme: &Theme) -> gpui::Rgba {
     }
 }
 
-/// Scrollable text & syntax-highlighted code editor view with line numbers and active-line highlight.
+/// Scrollable text & syntax-highlighted code editor view with line numbers,
+/// active-line highlight, selection highlight, and pure-CR line splitting.
 pub fn render_text_editor(
     doc: &Document,
     theme: &Theme,
@@ -41,10 +42,7 @@ pub fn render_text_editor(
     let lines: Vec<&str> = if doc.text.is_empty() {
         vec![""]
     } else {
-        doc.text
-            .split('\n')
-            .map(|l| l.strip_suffix('\r').unwrap_or(l))
-            .collect()
+        split_lines_cr_aware(&doc.text)
     };
 
     let total_lines = lines.len();
@@ -53,6 +51,7 @@ pub fn render_text_editor(
     let end = (start + max_visible).min(total_lines);
     let gutter_width = format!("{}", total_lines).len().max(3);
     let lang = token_lang(&doc.kind);
+    let selection = doc.selection_range();
 
     let mut rows = div()
         .flex()
@@ -62,10 +61,11 @@ pub fn render_text_editor(
         .bg(theme.bg_surface)
         .font_family("Consolas");
 
-    for idx in start..end {
-        let line_text = lines[idx];
+    for (idx, line_text) in lines.iter().enumerate().take(end).skip(start) {
         let is_active = idx == doc.cursor_line;
         let line_no = format!("{:>width$}", idx + 1, width = gutter_width);
+
+        let is_selected = selection.is_some_and(|((sl, _), (el, _))| idx >= sl && idx <= el);
 
         let is_search_hit = !doc.search_query.is_empty() && {
             if doc.search_case_sensitive {
@@ -92,12 +92,17 @@ pub fn render_text_editor(
                 .items_center()
                 .flex_1()
                 .text_sm()
+                .bg(if is_selected {
+                    theme.bg_selection
+                } else {
+                    theme.bg_active_line
+                })
                 .text_color(theme.text_primary)
                 .child(SharedString::from(before))
                 .child(div().w(px(2.0)).h(px(16.0)).bg(theme.accent))
                 .child(SharedString::from(after))
                 .into_any_element()
-        } else if is_search_hit {
+        } else if is_selected || is_search_hit {
             div()
                 .flex_1()
                 .text_sm()
@@ -106,16 +111,12 @@ pub fn render_text_editor(
                 .child(SharedString::from(if line_text.is_empty() {
                     " ".to_string()
                 } else {
-                    line_text.to_string()
+                    (*line_text).to_string()
                 }))
                 .into_any_element()
         } else if let Some(lang_name) = lang {
             if line_text.is_empty() {
-                div()
-                    .flex_1()
-                    .text_sm()
-                    .child(" ")
-                    .into_any_element()
+                div().flex_1().text_sm().child(" ").into_any_element()
             } else {
                 let mut line_div = div().flex().flex_row().flex_1().text_sm();
                 for tok in tokenize_line(line_text, lang_name) {
@@ -135,7 +136,7 @@ pub fn render_text_editor(
                 .child(SharedString::from(if line_text.is_empty() {
                     " ".to_string()
                 } else {
-                    line_text.to_string()
+                    (*line_text).to_string()
                 }))
                 .into_any_element()
         };

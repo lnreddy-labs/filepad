@@ -357,11 +357,11 @@ fn push_token(out: &mut Vec<Token>, kind: TokenKind, text: &str) {
     if text.is_empty() {
         return;
     }
-    if let Some(last) = out.last_mut() {
-        if last.kind == kind {
-            last.text.push_str(text);
-            return;
-        }
+    if let Some(last) = out.last_mut()
+        && last.kind == kind
+    {
+        last.text.push_str(text);
+        return;
     }
     out.push(Token {
         kind,

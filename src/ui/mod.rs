@@ -1,3 +1,4 @@
+pub mod command_palette;
 pub mod find_bar;
 pub mod status_bar;
 pub mod tab_bar;
