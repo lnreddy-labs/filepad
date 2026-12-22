@@ -9,6 +9,7 @@ pub mod markdown;
 pub mod search;
 pub mod structured;
 pub mod table;
+pub mod text_nav;
 
 use std::path::Path;
 
@@ -33,6 +34,7 @@ pub use structured::{
     validate_toml, validate_xml, validate_yaml,
 };
 pub use table::{ColumnKind, ColumnStats, TableData, parse_csv, parse_table, parse_tsv, sniff_delimiter};
+pub use text_nav::{next_word_col, prev_word_col, selection_char_count, word_bounds_at};
 
 /// Unified result of inspecting a file's raw bytes and optional path.
 #[derive(Debug, Clone)]

@@ -13,14 +13,29 @@ pub struct ToolbarCallbacks {
     pub on_mode: ToolbarModeAction,
 }
 
+/// Produce a quiet, compact breadcrumb (`parent / file.ext`) instead of a sprawling absolute path.
+fn compact_breadcrumb(doc: &Document) -> String {
+    let Some(path) = &doc.path else {
+        return doc.title.clone();
+    };
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&doc.title);
+    match path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+        Some(parent) if !parent.is_empty() => format!("{parent} / {name}"),
+        _ => name.to_string(),
+    }
+}
+
 pub fn render_toolbar(
     doc: Option<&Document>,
     theme: &Theme,
     cb: ToolbarCallbacks,
 ) -> AnyElement {
     let path_label = doc
-        .map(|d| d.display_path())
-        .unwrap_or_else(|| "Filepad — No file open".to_string());
+        .map(compact_breadcrumb)
+        .unwrap_or_else(|| "Filepad".to_string());
 
     let can_format = doc
         .map(|d| matches!(d.kind, FileKind::Json | FileKind::Xml | FileKind::Yaml | FileKind::Toml))
@@ -50,26 +65,26 @@ pub fn render_toolbar(
         let on_mode_click = on_mode.clone();
         let pill = div()
             .id(SharedString::from(format!("mode-{}", mode.label())))
-            .px(px(8.0))
-            .py(px(3.0))
+            .px(px(9.0))
+            .py(px(2.0))
             .rounded(px(4.0))
             .text_xs()
             .cursor_pointer()
             .bg(if is_active {
-                theme.accent
+                theme.bg_elevated
             } else {
                 theme.bg_input
             })
             .text_color(if is_active {
-                theme.text_inverse
+                theme.text_primary
             } else {
-                theme.text_secondary
+                theme.text_muted
             })
             .hover(|s| {
                 if is_active {
-                    s.bg(theme.accent_hover)
+                    s
                 } else {
-                    s.bg(theme.bg_elevated).text_color(theme.text_primary)
+                    s.text_color(theme.text_secondary)
                 }
             })
             .on_click(move |_ev, window, cx| {
@@ -85,21 +100,18 @@ pub fn render_toolbar(
                       handler: ToolbarAction| {
         let base = div()
             .id(id)
-            .px(px(9.0))
-            .py(px(4.0))
+            .px(px(8.0))
+            .py(px(3.0))
             .rounded(px(4.0))
             .text_xs()
-            .border_1()
-            .border_color(theme.border_subtle)
-            .bg(theme.bg_elevated)
             .text_color(if enabled {
-                theme.text_primary
+                theme.text_secondary
             } else {
                 theme.text_muted
-            })
-            .cursor_pointer();
+            });
         if enabled {
-            base.hover(|s| s.border_color(theme.border_focus))
+            base.cursor_pointer()
+                .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
                 .on_click(move |ev, window, cx| handler(ev, window, cx))
                 .child(label)
         } else {
@@ -112,13 +124,13 @@ pub fn render_toolbar(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(8.0))
-        .h(px(38.0))
+        .gap(px(12.0))
+        .h(px(34.0))
         .w_full()
-        .px(px(10.0))
+        .px(px(12.0))
         .bg(theme.bg_toolbar)
         .border_b_1()
-        .border_color(theme.border)
+        .border_color(theme.border_subtle)
         .child(
             div()
                 .flex()
@@ -141,12 +153,12 @@ pub fn render_toolbar(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(2.0))
                 .child(action_btn("tb-open", "Open", true, on_open))
                 .child(action_btn("tb-save", "Save", doc.is_some(), on_save))
                 .child(action_btn("tb-format", "Format", can_format, on_format))
                 .child(action_btn("tb-copy", "Copy", doc.is_some(), on_copy)),
         )
-        .child(mode_pills)
+        .when(doc.is_some(), |el| el.child(mode_pills))
         .into_any_element()
 }

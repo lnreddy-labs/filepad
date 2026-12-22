@@ -1,7 +1,8 @@
 use crate::document::{Document, FileKind, TabState, ViewMode, split_lines_cr_aware};
 use crate::formats::{
-    analyze_file, find_matches, minify_json, next_match_index, pretty_print_json,
-    pretty_print_toml, pretty_print_xml, pretty_print_yaml, prev_match_index,
+    analyze_file, find_matches, minify_json, next_match_index, next_word_col, prev_match_index,
+    prev_word_col, pretty_print_json, pretty_print_toml, pretty_print_xml, pretty_print_yaml,
+    selection_char_count, word_bounds_at,
 };
 use crate::session::{SessionState, load_session, save_session};
 use crate::theme::{Theme, ThemeKind};
@@ -11,7 +12,7 @@ use crate::ui::status_bar::{StatusBarCallbacks, render_status_bar};
 use crate::ui::tab_bar::{TabBarProps, render_tab_bar};
 use crate::ui::toolbar::{ToolbarCallbacks, render_toolbar};
 use crate::ui::welcome::render_welcome;
-use crate::viewers::{ViewCache, ViewerCallbacks, render_document_view};
+use crate::viewers::{TextEditorCallbacks, ViewCache, ViewerCallbacks, render_document_view};
 use gpui::{
     ClipboardItem, Context, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, ParentElement,
     Render, Styled, Window, div, prelude::*, px,
@@ -29,6 +30,7 @@ pub struct FilepadApp {
     pub palette_selected: usize,
     pub status_message: Option<String>,
     pub view_cache: ViewCache,
+    pub is_dragging_selection: bool,
     pub focus_handle: FocusHandle,
 }
 
@@ -58,6 +60,7 @@ impl FilepadApp {
             palette_selected: 0,
             status_message: None,
             view_cache: ViewCache::default(),
+            is_dragging_selection: false,
             focus_handle: cx.focus_handle(),
         };
 
@@ -108,7 +111,7 @@ impl FilepadApp {
         let doc = Document::new_untitled(id);
         self.tabs.push(TabState::new(doc));
         self.active_index = self.tabs.len() - 1;
-        self.status_message = Some("New buffer created".to_string());
+        self.status_message = None;
         self.persist_session();
         cx.notify();
     }
@@ -174,7 +177,7 @@ impl FilepadApp {
                 );
                 self.tabs.push(TabState::new(doc));
                 self.active_index = self.tabs.len() - 1;
-                self.status_message = Some(format!("Opened {}", path.display()));
+                self.status_message = None;
                 if persist {
                     self.persist_session();
                 }
@@ -207,7 +210,7 @@ impl FilepadApp {
                     if let Some(tab) = self.active_tab_mut() {
                         tab.document.mark_saved(path.clone());
                     }
-                    self.status_message = Some(format!("Saved {}", path.display()));
+                    self.status_message = Some("Saved".to_string());
                     self.persist_session();
                 }
                 Err(e) => {
@@ -525,6 +528,14 @@ impl FilepadApp {
                 }
                 "a" if !self.find_open => {
                     self.select_all(cx);
+                    return;
+                }
+                "left" => {
+                    self.move_word(-1, shift, cx);
+                    return;
+                }
+                "right" => {
+                    self.move_word(1, shift, cx);
                     return;
                 }
                 "c" => {
@@ -875,6 +886,112 @@ impl FilepadApp {
         }
     }
 
+    fn move_word(&mut self, dir: isize, extend: bool, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            if extend {
+                if tab.document.selection_anchor.is_none() {
+                    tab.document.selection_anchor =
+                        Some((tab.document.cursor_line, tab.document.cursor_col));
+                }
+            } else {
+                tab.document.clear_selection();
+            }
+            let lines = split_lines_cr_aware(&tab.document.text);
+            let line_idx = tab.document.cursor_line.min(lines.len().saturating_sub(1));
+            let line_text = lines.get(line_idx).copied().unwrap_or("");
+            let next_col = if dir < 0 {
+                prev_word_col(line_text, tab.document.cursor_col)
+            } else {
+                next_word_col(line_text, tab.document.cursor_col)
+            };
+            tab.document.cursor_line = line_idx;
+            tab.document.cursor_col = next_col;
+            cx.notify();
+        }
+    }
+
+    pub fn handle_editor_mouse_down(
+        &mut self,
+        line: usize,
+        col: usize,
+        shift: bool,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.focus_handle.focus(window, cx);
+        if let Some(tab) = self.active_tab_mut() {
+            let lines = split_lines_cr_aware(&tab.document.text);
+            let target_line = line.min(lines.len().saturating_sub(1));
+            let line_text = lines.get(target_line).copied().unwrap_or("");
+            let line_chars = line_text.chars().count();
+            let target_col = col.min(line_chars);
+
+            if click_count >= 3 {
+                // Triple-click: select entire line
+                tab.document.selection_anchor = Some((target_line, 0));
+                tab.document.cursor_line = target_line;
+                tab.document.cursor_col = line_chars;
+                self.is_dragging_selection = false;
+            } else if click_count == 2 {
+                // Double-click: select word under cursor
+                let (w_start, w_end) = word_bounds_at(line_text, target_col);
+                tab.document.selection_anchor = Some((target_line, w_start));
+                tab.document.cursor_line = target_line;
+                tab.document.cursor_col = w_end;
+                self.is_dragging_selection = false;
+            } else if shift {
+                if tab.document.selection_anchor.is_none() {
+                    tab.document.selection_anchor =
+                        Some((tab.document.cursor_line, tab.document.cursor_col));
+                }
+                tab.document.cursor_line = target_line;
+                tab.document.cursor_col = target_col;
+                self.is_dragging_selection = true;
+            } else {
+                tab.document.selection_anchor = Some((target_line, target_col));
+                tab.document.cursor_line = target_line;
+                tab.document.cursor_col = target_col;
+                self.is_dragging_selection = true;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn handle_editor_mouse_move(
+        &mut self,
+        line: usize,
+        col: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_dragging_selection {
+            return;
+        }
+        if let Some(tab) = self.active_tab_mut() {
+            let lines = split_lines_cr_aware(&tab.document.text);
+            let target_line = line.min(lines.len().saturating_sub(1));
+            let line_chars = lines.get(target_line).map(|l| l.chars().count()).unwrap_or(0);
+            let target_col = col.min(line_chars);
+            if tab.document.cursor_line != target_line || tab.document.cursor_col != target_col {
+                tab.document.cursor_line = target_line;
+                tab.document.cursor_col = target_col;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn handle_editor_mouse_up(&mut self, cx: &mut Context<Self>) {
+        if self.is_dragging_selection {
+            self.is_dragging_selection = false;
+            if let Some(tab) = self.active_tab_mut()
+                && tab.document.selection_anchor == Some((tab.document.cursor_line, tab.document.cursor_col))
+            {
+                tab.document.clear_selection();
+            }
+            cx.notify();
+        }
+    }
+
     fn move_cursor(&mut self, dline: isize, dcol: isize, extend: bool, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab_mut() {
             if extend {
@@ -1031,10 +1148,14 @@ impl Render for FilepadApp {
             let e_hp = cx.entity().clone();
             let e_hn = cx.entity().clone();
             let e_lf = cx.entity().clone();
+            let e_md = cx.entity().clone();
+            let e_mm = cx.entity().clone();
+            let e_mu = cx.entity().clone();
             render_document_view(
                 doc,
                 &self.view_cache,
                 &theme,
+                window,
                 is_focused,
                 active_scroll,
                 ViewerCallbacks {
@@ -1068,6 +1189,32 @@ impl Render for FilepadApp {
                             }
                         });
                     }),
+                    editor: TextEditorCallbacks {
+                        on_mouse_down: std::rc::Rc::new(
+                            move |line, col, shift, click_count, w, cx| {
+                                e_md.update(cx, |this, cx| {
+                                    this.handle_editor_mouse_down(
+                                        line,
+                                        col,
+                                        shift,
+                                        click_count,
+                                        w,
+                                        cx,
+                                    );
+                                });
+                            },
+                        ),
+                        on_mouse_move: std::rc::Rc::new(move |line, col, _w, cx| {
+                            e_mm.update(cx, |this, cx| {
+                                this.handle_editor_mouse_move(line, col, cx);
+                            });
+                        }),
+                        on_mouse_up: std::rc::Rc::new(move |_w, cx| {
+                            e_mu.update(cx, |this, cx| {
+                                this.handle_editor_mouse_up(cx);
+                            });
+                        }),
+                    },
                 },
             )
         } else {
@@ -1084,6 +1231,12 @@ impl Render for FilepadApp {
             )
         };
 
+        let selection_chars = active_doc
+            .and_then(|d| {
+                d.selection_range()
+                    .map(|(s, e)| selection_char_count(&d.text, s, e))
+            })
+            .unwrap_or(0);
         let e_enc = cx.entity().clone();
         let e_eol = cx.entity().clone();
         let e_thm = cx.entity().clone();
@@ -1091,6 +1244,7 @@ impl Render for FilepadApp {
         let status_bar = render_status_bar(
             active_doc,
             &theme,
+            selection_chars,
             self.status_message.as_deref(),
             StatusBarCallbacks {
                 on_cycle_encoding: Box::new(move |_ev, _w, cx| {

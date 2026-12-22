@@ -30,13 +30,11 @@ where
         .items_end()
         .h_full()
         .flex_1()
-        .overflow_hidden()
-        .gap(px(1.0));
+        .overflow_hidden();
 
     for (idx, tab) in props.tabs.iter().enumerate() {
         let is_active = idx == props.active_index;
-        let badge_text = tab.document.kind.short_badge();
-        let badge_color = theme.badge_color(&tab.document.kind);
+        let dot_color = theme.badge_color(&tab.document.kind);
         let title = SharedString::from(tab.document.display_name().to_string());
         let dirty = tab.document.dirty;
         let bg = if is_active {
@@ -44,7 +42,7 @@ where
         } else {
             theme.bg_tab_inactive
         };
-        let border_top_color = if is_active {
+        let top_bar_color = if is_active {
             theme.accent
         } else {
             theme.bg_tab_bar
@@ -52,7 +50,7 @@ where
         let text_color = if is_active {
             theme.text_primary
         } else {
-            theme.text_secondary
+            theme.text_muted
         };
 
         let on_select_tab = on_select.clone();
@@ -62,9 +60,9 @@ where
             .id(SharedString::from(format!("tab-{}", tab.id)))
             .flex()
             .flex_col()
-            .h(px(34.0))
+            .h(px(35.0))
             .max_w(px(210.0))
-            .min_w(px(96.0))
+            .min_w(px(104.0))
             .bg(bg)
             .border_r_1()
             .border_color(theme.border_subtle)
@@ -73,13 +71,13 @@ where
                 if is_active {
                     s
                 } else {
-                    s.bg(theme.bg_tab_hover)
+                    s.bg(theme.bg_tab_hover).text_color(theme.text_secondary)
                 }
             })
             .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
                 on_select_tab(idx, window, cx);
             })
-            .child(div().w_full().h(px(2.0)).bg(border_top_color))
+            .child(div().w_full().h(px(2.0)).bg(top_bar_color))
             .child(
                 div()
                     .flex()
@@ -87,33 +85,32 @@ where
                     .items_center()
                     .flex_1()
                     .w_full()
-                    .gap(px(6.0))
-                    .px(px(10.0))
+                    .gap(px(8.0))
+                    .px(px(12.0))
                     .child(
                         div()
-                            .text_xs()
-                            .px(px(4.0))
-                            .py(px(1.0))
-                            .rounded(px(3.0))
-                            .bg(theme.bg_badge)
-                            .text_color(badge_color)
-                            .child(SharedString::from(badge_text)),
+                            .w(px(6.0))
+                            .h(px(6.0))
+                            .rounded_full()
+                            .flex_shrink_0()
+                            .bg(dot_color),
                     )
                     .child(
                         div()
                             .flex_1()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_sm()
+                            .text_xs()
                             .text_color(text_color)
                             .child(title),
                     )
                     .when(dirty, |el| {
                         el.child(
                             div()
-                                .w(px(7.0))
-                                .h(px(7.0))
+                                .w(px(6.0))
+                                .h(px(6.0))
                                 .rounded_full()
+                                .flex_shrink_0()
                                 .bg(theme.dirty_dot),
                         )
                     })
@@ -125,9 +122,14 @@ where
                             .justify_center()
                             .w(px(18.0))
                             .h(px(18.0))
-                            .rounded(px(3.0))
+                            .rounded(px(4.0))
+                            .flex_shrink_0()
                             .text_xs()
-                            .text_color(theme.text_muted)
+                            .text_color(if is_active {
+                                theme.text_secondary
+                            } else {
+                                theme.text_muted
+                            })
                             .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
                             .on_mouse_down(MouseButton::Left, move |_ev, window, cx| {
                                 cx.stop_propagation();
@@ -144,12 +146,12 @@ where
         .flex()
         .flex_row()
         .items_center()
-        .h(px(36.0))
+        .h(px(35.0))
         .w_full()
         .bg(theme.bg_tab_bar)
         .border_b_1()
-        .border_color(theme.border)
-        .px(px(4.0))
+        .border_color(theme.border_subtle)
+        .pr(px(6.0))
         .child(tab_strip)
         .child(
             div()
@@ -157,12 +159,12 @@ where
                 .flex()
                 .items_center()
                 .justify_center()
-                .w(px(28.0))
-                .h(px(26.0))
+                .w(px(26.0))
+                .h(px(24.0))
                 .ml(px(4.0))
                 .rounded(px(4.0))
                 .text_sm()
-                .text_color(theme.text_secondary)
+                .text_color(theme.text_muted)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.bg_tab_hover).text_color(theme.text_primary))
                 .on_click(on_new)

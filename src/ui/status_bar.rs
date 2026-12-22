@@ -14,6 +14,7 @@ pub struct StatusBarCallbacks {
 pub fn render_status_bar(
     doc: Option<&Document>,
     theme: &Theme,
+    selection_chars: usize,
     status_message: Option<&str>,
     cb: StatusBarCallbacks,
 ) -> AnyElement {
@@ -23,119 +24,102 @@ pub fn render_status_bar(
     let on_toggle_find = cb.on_toggle_find;
 
     let left = if let Some(doc) = doc {
-        let badge_color = theme.badge_color(&doc.kind);
-        let pos = format!("Ln {}, Col {}", doc.cursor_line + 1, doc.cursor_col + 1);
-        let counts = if doc.kind.is_binary() {
-            format!("{} bytes (read-only)", doc.raw_bytes.len())
+        let pos = if selection_chars > 0 {
+            format!(
+                "Ln {}, Col {}  ·  {} sel",
+                doc.cursor_line + 1,
+                doc.cursor_col + 1,
+                selection_chars
+            )
         } else {
-            format!("{} lines  ·  {} words", doc.line_count(), doc.word_count())
+            format!("Ln {}, Col {}", doc.cursor_line + 1, doc.cursor_col + 1)
         };
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(badge_color)
-                    .child(SharedString::from(doc.kind.label())),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.text_secondary)
-                    .child(SharedString::from(pos)),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(counts)),
-            )
-    } else {
-        div().flex().flex_row().items_center().child(
+        div().flex().flex_row().items_center().gap(px(12.0)).child(
             div()
                 .text_xs()
                 .text_color(theme.text_muted)
-                .child("Ready"),
+                .child(SharedString::from(pos)),
         )
+    } else {
+        div()
     };
 
-    let center = status_message.map(|msg| {
+    let center = status_message.filter(|m| !m.is_empty()).map(|msg| {
         div()
             .text_xs()
-            .text_color(theme.text_accent)
+            .text_color(theme.text_secondary)
             .overflow_hidden()
             .whitespace_nowrap()
             .child(SharedString::from(msg.to_string()))
     });
 
-    let mut right = div().flex().flex_row().items_center().gap(px(10.0));
+    let sep = || div().text_xs().text_color(theme.border).child("·");
+
+    let mut right = div().flex().flex_row().items_center().gap(px(8.0));
 
     if let Some(doc) = doc {
-        let size_str = Document::format_size(doc.byte_len());
         right = right
             .child(
                 div()
-                    .text_xs()
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(size_str)),
-            )
-            .child(
-                div()
                     .id("sb-encoding")
-                    .px(px(6.0))
-                    .py(px(1.0))
+                    .px(px(4.0))
                     .rounded(px(3.0))
                     .text_xs()
-                    .text_color(theme.text_secondary)
+                    .text_color(theme.text_muted)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
+                    .hover(|s| s.text_color(theme.text_primary))
                     .on_click(move |ev, window, cx| on_cycle_encoding(ev, window, cx))
                     .child(SharedString::from(doc.encoding.label())),
             )
+            .child(sep())
             .child(
                 div()
                     .id("sb-eol")
-                    .px(px(6.0))
-                    .py(px(1.0))
+                    .px(px(4.0))
                     .rounded(px(3.0))
                     .text_xs()
-                    .text_color(theme.text_secondary)
+                    .text_color(theme.text_muted)
                     .cursor_pointer()
-                    .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
+                    .hover(|s| s.text_color(theme.text_primary))
                     .on_click(move |ev, window, cx| on_cycle_line_ending(ev, window, cx))
                     .child(SharedString::from(doc.line_ending.label())),
-            );
+            )
+            .child(sep())
+            .child(
+                div()
+                    .px(px(4.0))
+                    .text_xs()
+                    .text_color(theme.text_secondary)
+                    .child(SharedString::from(doc.kind.label())),
+            )
+            .child(sep());
     }
 
     right = right
         .child(
             div()
                 .id("sb-find")
-                .px(px(6.0))
-                .py(px(1.0))
+                .px(px(4.0))
                 .rounded(px(3.0))
                 .text_xs()
-                .text_color(theme.text_secondary)
+                .text_color(theme.text_muted)
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
+                .hover(|s| s.text_color(theme.text_primary))
                 .on_click(move |ev, window, cx| on_toggle_find(ev, window, cx))
                 .child("Find"),
         )
+        .child(sep())
         .child(
             div()
                 .id("sb-theme")
-                .px(px(6.0))
-                .py(px(1.0))
+                .px(px(4.0))
                 .rounded(px(3.0))
                 .text_xs()
-                .text_color(theme.text_secondary)
+                .text_color(theme.text_muted)
                 .cursor_pointer()
-                .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
+                .hover(|s| s.text_color(theme.text_primary))
                 .on_click(move |ev, window, cx| on_toggle_theme(ev, window, cx))
-                .child(SharedString::from(format!("Theme: {}", theme.kind.label()))),
+                .child(SharedString::from(theme.kind.label())),
         );
 
     let mut bar = div()
@@ -143,12 +127,12 @@ pub fn render_status_bar(
         .flex_row()
         .items_center()
         .justify_between()
-        .h(px(26.0))
+        .h(px(24.0))
         .w_full()
-        .px(px(10.0))
+        .px(px(12.0))
         .bg(theme.bg_status_bar)
         .border_t_1()
-        .border_color(theme.border)
+        .border_color(theme.border_subtle)
         .child(left);
 
     if let Some(c) = center {
