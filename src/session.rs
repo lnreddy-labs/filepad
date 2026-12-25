@@ -5,6 +5,23 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// Maximum number of recent file paths retained in the session.
+pub const MAX_RECENT_FILES: usize = 10;
+
+/// Per-tab metadata persisted across sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabSessionMeta {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub view_mode: String,
+    #[serde(default)]
+    pub cursor_line: usize,
+    #[serde(default)]
+    pub cursor_col: usize,
+    #[serde(default)]
+    pub scroll_offset_lines: usize,
+}
+
 /// Persisted workspace state stored in `%APPDATA%\filepad\session.json` (or fallback config dir).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionState {
@@ -14,6 +31,10 @@ pub struct SessionState {
     pub active_tab_index: usize,
     #[serde(default = "default_dark_theme")]
     pub dark_theme: bool,
+    #[serde(default)]
+    pub recent_files: Vec<PathBuf>,
+    #[serde(default)]
+    pub tab_meta: Vec<TabSessionMeta>,
 }
 
 fn default_dark_theme() -> bool {
@@ -26,6 +47,8 @@ impl Default for SessionState {
             open_paths: Vec::new(),
             active_tab_index: 0,
             dark_theme: true,
+            recent_files: Vec::new(),
+            tab_meta: Vec::new(),
         }
     }
 }
@@ -36,6 +59,8 @@ impl SessionState {
             open_paths,
             active_tab_index,
             dark_theme: matches!(theme, ThemeKind::Dark),
+            recent_files: Vec::new(),
+            tab_meta: Vec::new(),
         }
     }
 
@@ -45,6 +70,13 @@ impl SessionState {
         } else {
             ThemeKind::Light
         }
+    }
+
+    /// Record a file path in `recent_files` (deduplicated, newest first, capped at 10).
+    pub fn record_recent_file(&mut self, path: PathBuf) {
+        self.recent_files.retain(|p| p != &path);
+        self.recent_files.insert(0, path);
+        self.recent_files.truncate(MAX_RECENT_FILES);
     }
 }
 

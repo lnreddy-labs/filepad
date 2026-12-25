@@ -1,7 +1,8 @@
 use crate::document::{Document, FileKind};
 use crate::formats::{
-    JsonError, JsonTreeRow, JsonValidation, MarkdownBlock, ParsedLog, TableData, flatten_json,
-    parse_log, parse_markdown, parse_table, sniff_delimiter, validate_json,
+    JsonError, JsonTreeRow, JsonValidation, MarkdownBlock, ParsedLog, StructuredValidation,
+    TableData, flatten_json, parse_log, parse_markdown, parse_table, sniff_delimiter,
+    validate_json, validate_toml, validate_xml, validate_yaml,
 };
 use std::collections::HashMap;
 
@@ -19,6 +20,7 @@ pub struct ViewCache {
     markdown: HashMap<u64, (u64, Vec<MarkdownBlock>)>,
     table: HashMap<u64, (u64, TableData)>,
     log: HashMap<u64, (u64, ParsedLog)>,
+    structured: HashMap<u64, (u64, StructuredValidation)>,
 }
 
 impl ViewCache {
@@ -72,6 +74,21 @@ impl ViewCache {
                     self.log.insert(doc.id, (doc.revision, parsed));
                 }
             }
+            FileKind::Yaml | FileKind::Toml | FileKind::Xml => {
+                let stale = self
+                    .structured
+                    .get(&doc.id)
+                    .is_none_or(|(rev, _)| *rev != doc.revision);
+                if stale {
+                    let validation = match doc.kind {
+                        FileKind::Yaml => validate_yaml(&doc.text),
+                        FileKind::Toml => validate_toml(&doc.text),
+                        FileKind::Xml => validate_xml(&doc.text),
+                        _ => unreachable!(),
+                    };
+                    self.structured.insert(doc.id, (doc.revision, validation));
+                }
+            }
             _ => {}
         }
     }
@@ -81,6 +98,7 @@ impl ViewCache {
         self.markdown.remove(&doc_id);
         self.table.remove(&doc_id);
         self.log.remove(&doc_id);
+        self.structured.remove(&doc_id);
     }
 
     pub fn get_json(&self, doc: &Document) -> Option<&CachedJson> {
@@ -106,6 +124,13 @@ impl ViewCache {
 
     pub fn get_log(&self, doc: &Document) -> Option<&ParsedLog> {
         self.log
+            .get(&doc.id)
+            .filter(|(rev, _)| *rev == doc.revision)
+            .map(|(_, data)| data)
+    }
+
+    pub fn get_structured(&self, doc: &Document) -> Option<&StructuredValidation> {
+        self.structured
             .get(&doc.id)
             .filter(|(rev, _)| *rev == doc.revision)
             .map(|(_, data)| data)

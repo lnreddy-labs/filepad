@@ -20,6 +20,69 @@ where
     };
 
     let page = format_hex_page(bytes, doc.hex_page, DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE);
+    let can_prev = page.page > 0;
+    let can_next = page.page + 1 < page.total_pages;
+
+    let range_text = if page.total_bytes == 0 || page.rows.is_empty() {
+        "0 bytes".to_string()
+    } else {
+        let start = page.rows[0].offset;
+        let last_row = &page.rows[page.rows.len() - 1];
+        let end = last_row.offset + last_row.hex_bytes.len().saturating_sub(1);
+        format!("0x{start:08X} – 0x{end:08X}")
+    };
+
+    let mut prev_btn = div()
+        .id("hex-prev")
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .text_xs()
+        .bg(if can_prev {
+            theme.bg_input
+        } else {
+            theme.bg_elevated
+        })
+        .border_1()
+        .border_color(theme.border_subtle)
+        .text_color(if can_prev {
+            theme.text_primary
+        } else {
+            theme.text_muted
+        })
+        .child("Prev");
+    if can_prev {
+        prev_btn = prev_btn
+            .cursor_pointer()
+            .hover(|s| s.border_color(theme.border_focus))
+            .on_click(on_prev_page);
+    }
+
+    let mut next_btn = div()
+        .id("hex-next")
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(4.0))
+        .text_xs()
+        .bg(if can_next {
+            theme.bg_input
+        } else {
+            theme.bg_elevated
+        })
+        .border_1()
+        .border_color(theme.border_subtle)
+        .text_color(if can_next {
+            theme.text_primary
+        } else {
+            theme.text_muted
+        })
+        .child("Next");
+    if can_next {
+        next_btn = next_btn
+            .cursor_pointer()
+            .hover(|s| s.border_color(theme.border_focus))
+            .on_click(on_next_page);
+    }
 
     let toolbar = div()
         .flex()
@@ -36,7 +99,7 @@ where
                 .text_xs()
                 .text_color(theme.text_secondary)
                 .child(SharedString::from(format!(
-                    "Hex Inspector  ·  {} bytes  ·  Page {} / {}",
+                    "Hex Inspector  ·  {range_text}  ·  {} bytes  ·  Page {} / {}",
                     page.total_bytes,
                     page.page + 1,
                     page.total_pages
@@ -47,36 +110,8 @@ where
                 .flex()
                 .flex_row()
                 .gap(px(6.0))
-                .child(
-                    div()
-                        .id("hex-prev")
-                        .px(px(8.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .text_xs()
-                        .bg(theme.bg_input)
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .text_color(theme.text_primary)
-                        .cursor_pointer()
-                        .on_click(on_prev_page)
-                        .child("Prev"),
-                )
-                .child(
-                    div()
-                        .id("hex-next")
-                        .px(px(8.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .text_xs()
-                        .bg(theme.bg_input)
-                        .border_1()
-                        .border_color(theme.border_subtle)
-                        .text_color(theme.text_primary)
-                        .cursor_pointer()
-                        .on_click(on_next_page)
-                        .child("Next"),
-                ),
+                .child(prev_btn)
+                .child(next_btn),
         );
 
     let mut rows = div()

@@ -1,12 +1,15 @@
 use crate::document::Document;
 use crate::theme::Theme;
-use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
+};
 
 pub type StatusBarAction = Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>;
 
 pub struct StatusBarCallbacks {
     pub on_cycle_encoding: StatusBarAction,
     pub on_cycle_line_ending: StatusBarAction,
+    pub on_cycle_kind: StatusBarAction,
     pub on_toggle_theme: StatusBarAction,
     pub on_toggle_find: StatusBarAction,
 }
@@ -20,13 +23,16 @@ pub fn render_status_bar(
 ) -> AnyElement {
     let on_cycle_encoding = cb.on_cycle_encoding;
     let on_cycle_line_ending = cb.on_cycle_line_ending;
+    let on_cycle_kind = cb.on_cycle_kind;
     let on_toggle_theme = cb.on_toggle_theme;
     let on_toggle_find = cb.on_toggle_find;
+
+    let sep = || div().text_xs().text_color(theme.border).child("·");
 
     let left = if let Some(doc) = doc {
         let pos = if selection_chars > 0 {
             format!(
-                "Ln {}, Col {}  ·  {} sel",
+                "Ln {}, Col {} · {} sel",
                 doc.cursor_line + 1,
                 doc.cursor_col + 1,
                 selection_chars
@@ -34,12 +40,31 @@ pub fn render_status_bar(
         } else {
             format!("Ln {}, Col {}", doc.cursor_line + 1, doc.cursor_col + 1)
         };
-        div().flex().flex_row().items_center().gap(px(12.0)).child(
-            div()
-                .text_xs()
-                .text_color(theme.text_muted)
-                .child(SharedString::from(pos)),
-        )
+        let lines = doc.line_count();
+        let line_label = if lines == 1 { "line" } else { "lines" };
+        let words = doc.word_count();
+        let word_label = if words == 1 { "word" } else { "words" };
+        let size = Document::format_size(doc.byte_len());
+        let meta = format!("{lines} {line_label} · {words} {word_label} · {size}");
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(pos)),
+            )
+            .child(sep())
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(meta)),
+            )
     } else {
         div()
     };
@@ -52,8 +77,6 @@ pub fn render_status_bar(
             .whitespace_nowrap()
             .child(SharedString::from(msg.to_string()))
     });
-
-    let sep = || div().text_xs().text_color(theme.border).child("·");
 
     let mut right = div().flex().flex_row().items_center().gap(px(8.0));
 
@@ -87,9 +110,14 @@ pub fn render_status_bar(
             .child(sep())
             .child(
                 div()
+                    .id("sb-kind")
                     .px(px(4.0))
+                    .rounded(px(3.0))
                     .text_xs()
                     .text_color(theme.text_secondary)
+                    .cursor_pointer()
+                    .hover(|s| s.text_color(theme.text_primary))
+                    .on_click(move |ev, window, cx| on_cycle_kind(ev, window, cx))
                     .child(SharedString::from(doc.kind.label())),
             )
             .child(sep());

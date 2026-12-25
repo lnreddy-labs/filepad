@@ -1,11 +1,23 @@
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1252};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// Maximum number of undo snapshots retained per document.
 pub const MAX_UNDO_HISTORY: usize = 200;
 
+/// Time window within which consecutive character edits on the same line coalesce.
+pub const UNDO_COALESCE_WINDOW: Duration = Duration::from_secs(1);
+
 /// File size threshold (10 MB) above which a large-file warning is attached.
 pub const LARGE_FILE_WARNING_BYTES: usize = 10 * 1024 * 1024;
+
+/// Classification of an edit for undo coalescing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditKind {
+    InsertChar,
+    DeleteChar,
+    Other,
+}
 
 /// Saved text and cursor state for undo/redo history.
 #[derive(Debug, Clone)]
@@ -414,6 +426,9 @@ pub struct Document {
     pub selection_anchor: Option<(usize, usize)>,
     /// Optional warning banner message for very large files.
     pub file_size_warning: Option<String>,
+    last_edit_kind: Option<EditKind>,
+    last_edit_time: Option<Instant>,
+    last_edit_line: Option<usize>,
 }
 
 impl Document {
@@ -442,6 +457,9 @@ impl Document {
             redo_stack: Vec::new(),
             selection_anchor: None,
             file_size_warning: None,
+            last_edit_kind: None,
+            last_edit_time: None,
+            last_edit_line: None,
         }
     }
 
@@ -494,6 +512,9 @@ impl Document {
             redo_stack: Vec::new(),
             selection_anchor: None,
             file_size_warning,
+            last_edit_kind: None,
+            last_edit_time: None,
+            last_edit_line: None,
         }
     }
 
@@ -506,6 +527,14 @@ impl Document {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| self.title.clone())
+    }
+
+    pub fn window_title(&self) -> String {
+        if self.dirty {
+            format!("● {} — Filepad", self.title)
+        } else {
+            format!("{} — Filepad", self.title)
+        }
     }
 
     pub fn byte_len(&self) -> usize {
@@ -583,6 +612,31 @@ impl Document {
     /// Capture the current document text and cursor position onto the undo stack.
     /// Call before mutating `self.text` so `undo()` can restore it cleanly.
     pub fn push_undo(&mut self) {
+        self.push_undo_kind(EditKind::Other);
+    }
+
+    /// Capture an undo snapshot with edit classification so consecutive `InsertChar`
+    /// or `DeleteChar` edits on the same line within `UNDO_COALESCE_WINDOW` coalesce.
+    pub fn push_undo_kind(&mut self, kind: EditKind) {
+        let now = Instant::now();
+        let should_coalesce = matches!(kind, EditKind::InsertChar | EditKind::DeleteChar)
+            && !self.undo_stack.is_empty()
+            && self.last_edit_kind == Some(kind)
+            && self.last_edit_line == Some(self.cursor_line)
+            && self
+                .last_edit_time
+                .map(|t| now.duration_since(t) <= UNDO_COALESCE_WINDOW)
+                .unwrap_or(false);
+
+        self.last_edit_kind = Some(kind);
+        self.last_edit_time = Some(now);
+        self.last_edit_line = Some(self.cursor_line);
+
+        if should_coalesce {
+            self.redo_stack.clear();
+            return;
+        }
+
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
             self.undo_stack.remove(0);
         }
@@ -618,6 +672,9 @@ impl Document {
             cursor_col: std::mem::replace(&mut self.cursor_col, prev.cursor_col),
         });
         self.selection_anchor = None;
+        self.last_edit_kind = None;
+        self.last_edit_time = None;
+        self.last_edit_line = None;
         self.dirty = true;
         self.bump_revision();
         true
@@ -638,6 +695,9 @@ impl Document {
             cursor_col: std::mem::replace(&mut self.cursor_col, next.cursor_col),
         });
         self.selection_anchor = None;
+        self.last_edit_kind = None;
+        self.last_edit_time = None;
+        self.last_edit_line = None;
         self.dirty = true;
         self.bump_revision();
         true
@@ -688,6 +748,27 @@ impl Document {
             self.dirty = true;
             self.bump_revision();
         }
+    }
+
+    /// Re-decode `self.raw_bytes` using `encoding`, refreshing text and line ending,
+    /// clearing undo/redo/selection, bumping revision, and keeping `dirty = false`.
+    /// No-op for binary documents.
+    pub fn reopen_with_encoding(&mut self, encoding: Encoding) {
+        if self.kind.is_binary() {
+            return;
+        }
+        let (decoded, _had_errors) = Encoding::decode(&self.raw_bytes, encoding);
+        self.line_ending = LineEnding::detect(&decoded);
+        self.text = decoded;
+        self.encoding = encoding;
+        self.dirty = false;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.selection_anchor = None;
+        self.last_edit_kind = None;
+        self.last_edit_time = None;
+        self.last_edit_line = None;
+        self.bump_revision();
     }
 
     pub fn to_save_bytes(&self) -> Vec<u8> {

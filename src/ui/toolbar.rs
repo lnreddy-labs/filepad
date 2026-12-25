@@ -1,6 +1,8 @@
 use crate::document::{Document, FileKind, ViewMode};
 use crate::theme::Theme;
-use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{
+    AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
+};
 
 pub type ToolbarAction = Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App)>;
 pub type ToolbarModeAction = Box<dyn Fn(ViewMode, &mut gpui::Window, &mut gpui::App)>;
@@ -8,8 +10,11 @@ pub type ToolbarModeAction = Box<dyn Fn(ViewMode, &mut gpui::Window, &mut gpui::
 pub struct ToolbarCallbacks {
     pub on_open: ToolbarAction,
     pub on_save: ToolbarAction,
+    pub on_undo: ToolbarAction,
+    pub on_redo: ToolbarAction,
     pub on_format: ToolbarAction,
     pub on_copy: ToolbarAction,
+    pub on_toggle_wrap: ToolbarAction,
     pub on_mode: ToolbarModeAction,
 }
 
@@ -22,7 +27,11 @@ fn compact_breadcrumb(doc: &Document) -> String {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(&doc.title);
-    match path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) {
+    match path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+    {
         Some(parent) if !parent.is_empty() => format!("{parent} / {name}"),
         _ => name.to_string(),
     }
@@ -30,6 +39,7 @@ fn compact_breadcrumb(doc: &Document) -> String {
 
 pub fn render_toolbar(
     doc: Option<&Document>,
+    word_wrap: bool,
     theme: &Theme,
     cb: ToolbarCallbacks,
 ) -> AnyElement {
@@ -40,13 +50,19 @@ pub fn render_toolbar(
     let can_format = doc
         .map(|d| matches!(d.kind, FileKind::Json | FileKind::Xml | FileKind::Yaml | FileKind::Toml))
         .unwrap_or(false);
+    let can_undo = doc.map(|d| d.can_undo()).unwrap_or(false);
+    let can_redo = doc.map(|d| d.can_redo()).unwrap_or(false);
+    let supports_preview = doc.map(|d| d.kind.supports_preview()).unwrap_or(false);
 
     let active_mode = doc.map(|d| d.view_mode);
 
     let on_open = cb.on_open;
     let on_save = cb.on_save;
+    let on_undo = cb.on_undo;
+    let on_redo = cb.on_redo;
     let on_format = cb.on_format;
     let on_copy = cb.on_copy;
+    let on_toggle_wrap = cb.on_toggle_wrap;
     let on_mode = std::rc::Rc::new(cb.on_mode);
 
     let mut mode_pills = div()
@@ -62,6 +78,10 @@ pub fn render_toolbar(
 
     for mode in ViewMode::ALL {
         let is_active = active_mode == Some(mode);
+        let mode_supported = match mode {
+            ViewMode::Preview | ViewMode::Split => supports_preview,
+            ViewMode::Raw | ViewMode::Hex => true,
+        };
         let on_mode_click = on_mode.clone();
         let pill = div()
             .id(SharedString::from(format!("mode-{}", mode.label())))
@@ -69,7 +89,6 @@ pub fn render_toolbar(
             .py(px(2.0))
             .rounded(px(4.0))
             .text_xs()
-            .cursor_pointer()
             .bg(if is_active {
                 theme.bg_elevated
             } else {
@@ -80,15 +99,19 @@ pub fn render_toolbar(
             } else {
                 theme.text_muted
             })
-            .hover(|s| {
-                if is_active {
-                    s
-                } else {
-                    s.text_color(theme.text_secondary)
-                }
-            })
-            .on_click(move |_ev, window, cx| {
-                on_mode_click(mode, window, cx);
+            .when(!mode_supported, |el| el.opacity(0.42))
+            .when(mode_supported, |el| {
+                el.cursor_pointer()
+                    .hover(|s| {
+                        if is_active {
+                            s
+                        } else {
+                            s.text_color(theme.text_secondary)
+                        }
+                    })
+                    .on_click(move |_ev, window, cx| {
+                        on_mode_click(mode, window, cx);
+                    })
             })
             .child(SharedString::from(mode.label()));
         mode_pills = mode_pills.child(pill);
@@ -97,6 +120,7 @@ pub fn render_toolbar(
     let action_btn = |id: &'static str,
                       label: &'static str,
                       enabled: bool,
+                      active: bool,
                       handler: ToolbarAction| {
         let base = div()
             .id(id)
@@ -104,11 +128,15 @@ pub fn render_toolbar(
             .py(px(3.0))
             .rounded(px(4.0))
             .text_xs()
-            .text_color(if enabled {
+            .when(active, |el| el.bg(theme.bg_elevated))
+            .text_color(if active {
+                theme.text_accent
+            } else if enabled {
                 theme.text_secondary
             } else {
                 theme.text_muted
-            });
+            })
+            .when(!enabled, |el| el.opacity(0.5));
         if enabled {
             base.cursor_pointer()
                 .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
@@ -138,6 +166,7 @@ pub fn render_toolbar(
                 .items_center()
                 .gap(px(6.0))
                 .flex_1()
+                .min_w_0()
                 .overflow_hidden()
                 .child(
                     div()
@@ -154,10 +183,25 @@ pub fn render_toolbar(
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
-                .child(action_btn("tb-open", "Open", true, on_open))
-                .child(action_btn("tb-save", "Save", doc.is_some(), on_save))
-                .child(action_btn("tb-format", "Format", can_format, on_format))
-                .child(action_btn("tb-copy", "Copy", doc.is_some(), on_copy)),
+                .child(action_btn("tb-open", "Open", true, false, on_open))
+                .child(action_btn("tb-save", "Save", doc.is_some(), false, on_save))
+                .child(action_btn("tb-undo", "Undo", can_undo, false, on_undo))
+                .child(action_btn("tb-redo", "Redo", can_redo, false, on_redo))
+                .child(action_btn(
+                    "tb-format",
+                    "Format",
+                    can_format,
+                    false,
+                    on_format,
+                ))
+                .child(action_btn("tb-copy", "Copy", doc.is_some(), false, on_copy))
+                .child(action_btn(
+                    "tb-wrap",
+                    "Wrap",
+                    doc.is_some(),
+                    word_wrap,
+                    on_toggle_wrap,
+                )),
         )
         .when(doc.is_some(), |el| el.child(mode_pills))
         .into_any_element()

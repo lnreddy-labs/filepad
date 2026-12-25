@@ -6,7 +6,7 @@ description = "A fast, multi-format desktop Notepad alternative built with Rust 
 
 [dependencies]
 gpui = "0.3.0"
-gpui_platform = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["x11", "wayland"] }
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

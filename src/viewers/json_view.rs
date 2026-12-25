@@ -4,23 +4,33 @@ use crate::theme::Theme;
 use crate::viewers::cache::CachedJson;
 use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::rc::Rc;
 
-pub fn render_json_view<FFormat, FMinify>(
+const JSON_MAX_NODES: usize = 500;
+
+pub fn render_json_view<FFormat, FMinify, FToggle, FJump>(
     doc: &Document,
     cached: Option<&CachedJson>,
     theme: &Theme,
+    collapsed: &HashSet<String>,
     on_format: FFormat,
     on_minify: FMinify,
+    on_toggle_path: FToggle,
+    on_jump_to_error: FJump,
 ) -> AnyElement
 where
     FFormat: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     FMinify: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    FToggle: Fn(String, &mut gpui::Window, &mut gpui::App) + 'static,
+    FJump: Fn(usize, usize, &mut gpui::Window, &mut gpui::App) + 'static,
 {
+    let on_toggle_path = Rc::new(on_toggle_path);
     let data: Cow<'_, CachedJson> = match cached {
         Some(c) => Cow::Borrowed(c),
         None => Cow::Owned(CachedJson {
             validation: validate_json(&doc.text),
-            tree: flatten_json(&doc.text, 500),
+            tree: flatten_json(&doc.text, JSON_MAX_NODES),
         }),
     };
     let validation = &data.validation;
@@ -36,37 +46,55 @@ where
         )
     } else if let Some(err) = &validation.error {
         format!(
-            "Invalid JSON (line {}, col {}): {}",
+            "Invalid JSON (line {}, col {}): {} (click to jump)",
             err.line, err.column, err.message
         )
     } else {
         "Invalid JSON".to_string()
     };
 
+    let mut status_el = div()
+        .id("json-status-banner")
+        .flex_1()
+        .min_w_0()
+        .text_xs()
+        .text_color(if validation.is_valid {
+            theme.success
+        } else {
+            theme.error
+        })
+        .overflow_hidden()
+        .when(validation.is_valid, |el| el.whitespace_nowrap())
+        .child(SharedString::from(status_text));
+
+    if let Some(err) = &validation.error {
+        let line = err.line;
+        let col = err.column;
+        status_el = status_el
+            .cursor_pointer()
+            .hover(|s| s.underline())
+            .on_click(move |_ev, window, cx| {
+                on_jump_to_error(line, col, window, cx);
+            });
+    }
+
     let header = div()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
+        .gap(px(12.0))
         .px(px(12.0))
         .py(px(8.0))
         .bg(theme.bg_elevated)
         .border_b_1()
         .border_color(theme.border_subtle)
-        .child(
-            div()
-                .text_xs()
-                .text_color(if validation.is_valid {
-                    theme.success
-                } else {
-                    theme.error
-                })
-                .child(SharedString::from(status_text)),
-        )
+        .child(status_el)
         .child(
             div()
                 .flex()
                 .flex_row()
+                .flex_shrink_0()
                 .gap(px(6.0))
                 .child(
                     div()
@@ -111,7 +139,32 @@ where
 
     match &data.tree {
         Ok(rows) => {
-            for row_data in rows {
+            let truncated = rows.len() >= JSON_MAX_NODES;
+            let mut path_stack: Vec<String> = Vec::new();
+            let mut skip_depth: Option<usize> = None;
+
+            for (idx, row_data) in rows.iter().enumerate() {
+                if let Some(sd) = skip_depth {
+                    if row_data.depth > sd {
+                        continue;
+                    } else {
+                        skip_depth = None;
+                    }
+                }
+
+                // Build a stable path key for collapse tracking.
+                path_stack.truncate(row_data.depth);
+                let seg = row_data
+                    .key
+                    .clone()
+                    .unwrap_or_else(|| if row_data.depth == 0 { "$".to_string() } else { format!("#{idx}") });
+                path_stack.push(seg);
+                let node_path = path_stack.join(".");
+
+                let is_container = matches!(row_data.kind, JsonNodeKind::Object | JsonNodeKind::Array)
+                    && row_data.child_count.unwrap_or(0) > 0;
+                let is_collapsed = is_container && collapsed.contains(&node_path);
+
                 let indent = px((row_data.depth as f32) * 16.0);
                 let val_color = match row_data.kind {
                     JsonNodeKind::String => theme.syn_string,
@@ -120,13 +173,38 @@ where
                     JsonNodeKind::Null => theme.text_muted,
                     JsonNodeKind::Object | JsonNodeKind::Array => theme.syn_punctuation,
                 };
+
                 let mut row = div()
+                    .id(SharedString::from(format!("json-row-{idx}")))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
                     .pl(indent)
+                    .py(px(1.0))
+                    .rounded(px(3.0))
                     .text_xs();
+
+                if is_container {
+                    let indicator = if is_collapsed { "▸" } else { "▾" };
+                    let toggle_cb = on_toggle_path.clone();
+                    let toggle_path = node_path.clone();
+                    row = row
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.hover_bg))
+                        .on_click(move |_ev, window, cx| {
+                            toggle_cb(toggle_path.clone(), window, cx);
+                        })
+                        .child(
+                            div()
+                                .w(px(12.0))
+                                .text_color(theme.text_muted)
+                                .child(indicator),
+                        );
+                } else {
+                    row = row.child(div().w(px(12.0)));
+                }
+
                 if let Some(k) = &row_data.key {
                     row = row.child(
                         div()
@@ -140,6 +218,24 @@ where
                         .child(SharedString::from(row_data.preview.clone())),
                 );
                 body = body.child(row);
+
+                if is_collapsed {
+                    skip_depth = Some(row_data.depth);
+                }
+            }
+
+            if truncated {
+                body = body.child(
+                    div()
+                        .mt(px(8.0))
+                        .px(px(6.0))
+                        .py(px(4.0))
+                        .text_xs()
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(format!(
+                            "Tree truncated: showing first {JSON_MAX_NODES} nodes — switch to Raw to view the full JSON."
+                        ))),
+                );
             }
         }
         Err(_) => {
@@ -165,6 +261,7 @@ where
                 .flex_col()
                 .flex_1()
                 .overflow_y_scroll()
+                .overflow_x_scroll()
                 .child(body),
         )
         .into_any_element()

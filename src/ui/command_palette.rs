@@ -1,5 +1,7 @@
 use crate::theme::Theme;
-use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, rgba};
+use gpui::{
+    AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px, rgba,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaletteCommand {
@@ -13,13 +15,22 @@ pub enum PaletteCommand {
     ModeSplit,
     ModeHex,
     CycleEncoding,
+    ReopenWithEncoding,
     CycleLineEnding,
+    CycleFileKind,
     FormatDocument,
     MinifyJson,
     ToggleTheme,
     ToggleFind,
+    FindAndReplace,
+    GoToLine,
+    ToggleWordWrap,
+    ZoomIn,
+    ZoomOut,
+    ResetZoom,
     Undo,
     Redo,
+    Cut,
     SelectAll,
 }
 
@@ -35,13 +46,22 @@ impl PaletteCommand {
         PaletteCommand::ModeSplit,
         PaletteCommand::ModeHex,
         PaletteCommand::CycleEncoding,
+        PaletteCommand::ReopenWithEncoding,
         PaletteCommand::CycleLineEnding,
+        PaletteCommand::CycleFileKind,
         PaletteCommand::FormatDocument,
         PaletteCommand::MinifyJson,
         PaletteCommand::ToggleTheme,
         PaletteCommand::ToggleFind,
+        PaletteCommand::FindAndReplace,
+        PaletteCommand::GoToLine,
+        PaletteCommand::ToggleWordWrap,
+        PaletteCommand::ZoomIn,
+        PaletteCommand::ZoomOut,
+        PaletteCommand::ResetZoom,
         PaletteCommand::Undo,
         PaletteCommand::Redo,
+        PaletteCommand::Cut,
         PaletteCommand::SelectAll,
     ];
 
@@ -57,13 +77,22 @@ impl PaletteCommand {
             PaletteCommand::ModeSplit => "View: Split Mode",
             PaletteCommand::ModeHex => "View: Hex Inspector",
             PaletteCommand::CycleEncoding => "Encoding: Cycle Save Encoding",
+            PaletteCommand::ReopenWithEncoding => "Encoding: Reopen with Encoding",
             PaletteCommand::CycleLineEnding => "Line Ending: Convert LF / CRLF / CR",
+            PaletteCommand::CycleFileKind => "Format: Cycle File Kind",
             PaletteCommand::FormatDocument => "Format: Pretty-Print Document",
             PaletteCommand::MinifyJson => "Format: Minify JSON",
             PaletteCommand::ToggleTheme => "Theme: Toggle Dark / Light",
             PaletteCommand::ToggleFind => "Search: Toggle Find Bar",
+            PaletteCommand::FindAndReplace => "Search: Find and Replace",
+            PaletteCommand::GoToLine => "Navigation: Go to Line…",
+            PaletteCommand::ToggleWordWrap => "View: Toggle Word Wrap",
+            PaletteCommand::ZoomIn => "View: Zoom In",
+            PaletteCommand::ZoomOut => "View: Zoom Out",
+            PaletteCommand::ResetZoom => "View: Reset Zoom",
             PaletteCommand::Undo => "Edit: Undo",
             PaletteCommand::Redo => "Edit: Redo",
+            PaletteCommand::Cut => "Edit: Cut",
             PaletteCommand::SelectAll => "Edit: Select All",
         }
     }
@@ -80,16 +109,68 @@ impl PaletteCommand {
             PaletteCommand::ModeSplit => "Ctrl+3",
             PaletteCommand::ModeHex => "Ctrl+4",
             PaletteCommand::CycleEncoding => "",
+            PaletteCommand::ReopenWithEncoding => "",
             PaletteCommand::CycleLineEnding => "",
+            PaletteCommand::CycleFileKind => "",
             PaletteCommand::FormatDocument => "",
             PaletteCommand::MinifyJson => "",
             PaletteCommand::ToggleTheme => "Ctrl+Shift+T",
             PaletteCommand::ToggleFind => "Ctrl+F",
+            PaletteCommand::FindAndReplace => "Ctrl+H",
+            PaletteCommand::GoToLine => "Ctrl+G",
+            PaletteCommand::ToggleWordWrap => "Alt+Z",
+            PaletteCommand::ZoomIn => "Ctrl+=",
+            PaletteCommand::ZoomOut => "Ctrl+-",
+            PaletteCommand::ResetZoom => "Ctrl+0",
             PaletteCommand::Undo => "Ctrl+Z",
             PaletteCommand::Redo => "Ctrl+Y",
+            PaletteCommand::Cut => "Ctrl+X",
             PaletteCommand::SelectAll => "Ctrl+A",
         }
     }
+}
+
+fn is_word_start(chars: &[char], idx: usize) -> bool {
+    idx == 0 || matches!(chars[idx - 1], ' ' | ':' | '/' | '-' | '_')
+}
+
+/// Case-insensitive fuzzy subsequence matcher scoring word-start, contiguous, and substring matches higher.
+fn fuzzy_score(label: &str, query: &str) -> Option<i32> {
+    let label_lower = label.to_ascii_lowercase();
+    let label_chars: Vec<char> = label_lower.chars().collect();
+    let query_chars: Vec<char> = query.chars().collect();
+    if query_chars.is_empty() {
+        return Some(0);
+    }
+
+    let mut score = 0i32;
+    let mut qi = 0usize;
+    let mut prev_match: Option<usize> = None;
+
+    for (li, &lc) in label_chars.iter().enumerate() {
+        if qi < query_chars.len() && lc == query_chars[qi] {
+            score += 10;
+            if is_word_start(&label_chars, li) {
+                score += 15;
+            }
+            if prev_match == Some(li.wrapping_sub(1)) {
+                score += 12;
+            }
+            prev_match = Some(li);
+            qi += 1;
+        }
+    }
+
+    if qi != query_chars.len() {
+        return None;
+    }
+
+    if label_lower.contains(query) {
+        score += 40;
+    }
+    // Slight preference for shorter labels on ties.
+    score -= (label_chars.len() as i32) / 4;
+    Some(score)
 }
 
 pub fn filter_commands(query: &str) -> Vec<PaletteCommand> {
@@ -97,11 +178,16 @@ pub fn filter_commands(query: &str) -> Vec<PaletteCommand> {
     if q.is_empty() {
         return PaletteCommand::ALL.to_vec();
     }
-    PaletteCommand::ALL
+
+    let mut scored: Vec<(i32, usize, PaletteCommand)> = PaletteCommand::ALL
         .iter()
         .copied()
-        .filter(|cmd| cmd.label().to_ascii_lowercase().contains(&q))
-        .collect()
+        .enumerate()
+        .filter_map(|(idx, cmd)| fuzzy_score(cmd.label(), &q).map(|s| (s, idx, cmd)))
+        .collect();
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, _, cmd)| cmd).collect()
 }
 
 pub fn render_command_palette<FSelect, FClose>(
@@ -123,15 +209,40 @@ where
     };
     let on_select = std::rc::Rc::new(on_select);
 
-    let query_display = if query.is_empty() {
-        SharedString::from("Type a command…")
-    } else {
-        SharedString::from(query.to_string())
+    let caret = || {
+        div()
+            .w(px(1.5))
+            .h(px(16.0))
+            .flex_shrink_0()
+            .bg(theme.caret_color)
     };
-    let query_color = if query.is_empty() {
-        theme.text_muted
+
+    let query_box = if query.is_empty() {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_1()
+            .overflow_hidden()
+            .child(caret())
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.text_muted)
+                    .child("Type a command…"),
+            )
     } else {
-        theme.text_primary
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_1()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_sm()
+            .text_color(theme.text_primary)
+            .child(SharedString::from(query.to_string()))
+            .child(caret())
     };
 
     let mut list = div()
@@ -244,13 +355,7 @@ where
                                 .text_color(theme.text_accent)
                                 .child(">"),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_sm()
-                                .text_color(query_color)
-                                .child(query_display),
-                        ),
+                        .child(query_box),
                 )
                 .child(list),
         )
