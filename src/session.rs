@@ -250,11 +250,10 @@ pub fn load_recovery_buffers() -> Vec<RecoveredBuffer> {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        if let Ok(raw) = std::fs::read_to_string(&path) {
-            if let Ok(buf) = serde_json::from_str::<RecoveredBuffer>(&raw) {
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(buf) = serde_json::from_str::<RecoveredBuffer>(&raw) {
                 buffers.push(buf);
             }
-        }
     }
     buffers.sort_by_key(|b| b.id);
     buffers

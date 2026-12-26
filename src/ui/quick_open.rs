@@ -5,11 +5,10 @@ use gpui::{
 use std::path::{Path, PathBuf};
 
 fn relative_display(path: &Path, root: Option<&Path>) -> String {
-    if let Some(root) = root {
-        if let Ok(rel) = path.strip_prefix(root) {
+    if let Some(root) = root
+        && let Ok(rel) = path.strip_prefix(root) {
             return rel.display().to_string();
         }
-    }
     path.display().to_string()
 }
 

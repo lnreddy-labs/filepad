@@ -67,7 +67,7 @@ fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             if seg_len < 2 {
                 break;
             }
-            if matches!(marker, 0xC0 | 0xC1 | 0xC2) && i + 7 <= bytes.len() {
+            if matches!(marker, 0xC0..=0xC2) && i + 7 <= bytes.len() {
                 let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
                 let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
                 return Some((w, h));

@@ -63,7 +63,7 @@ pub fn search_file_streaming(
     start_offset: u64,
     max_hits: usize,
 ) -> io::Result<Vec<(u64, String)>> {
-    let overlap = query.len().max(4096).min(MAX_SEARCH_OVERLAP_BYTES);
+    let overlap = query.len().clamp(4096, MAX_SEARCH_OVERLAP_BYTES);
     search_file_streaming_chunked(
         path,
         query,

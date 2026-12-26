@@ -9,12 +9,11 @@ fn format_rel_parent(path: &Path, root: Option<&Path>) -> String {
         Some(p) => p,
         None => return String::new(),
     };
-    if let Some(root) = root {
-        if let Ok(rel) = parent.strip_prefix(root) {
+    if let Some(root) = root
+        && let Ok(rel) = parent.strip_prefix(root) {
             let s = rel.display().to_string();
             return if s == "." { String::new() } else { s };
         }
-    }
     parent
         .file_name()
         .and_then(|n| n.to_str())

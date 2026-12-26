@@ -808,16 +808,14 @@ impl Document {
                 .map(|t| now.duration_since(t) <= UNDO_COALESCE_WINDOW)
                 .unwrap_or(false);
 
-        if can_coalesce {
-            if let Some(UndoEntry::Delta(op)) = self.undo_stack.last_mut() {
-                if op.removed.is_empty() && op.byte_offset + op.inserted.len() == byte_offset {
+        if can_coalesce
+            && let Some(UndoEntry::Delta(op)) = self.undo_stack.last_mut()
+                && op.removed.is_empty() && op.byte_offset + op.inserted.len() == byte_offset {
                     op.inserted.push_str(inserted);
                     self.last_edit_time = Some(now);
                     self.redo_stack.clear();
                     return;
                 }
-            }
-        }
 
         self.last_edit_kind = Some(kind);
         self.last_edit_time = Some(now);
@@ -852,9 +850,9 @@ impl Document {
                 .map(|t| now.duration_since(t) <= UNDO_COALESCE_WINDOW)
                 .unwrap_or(false);
 
-        if can_coalesce {
-            if let Some(UndoEntry::Delta(op)) = self.undo_stack.last_mut() {
-                if op.inserted.is_empty() {
+        if can_coalesce
+            && let Some(UndoEntry::Delta(op)) = self.undo_stack.last_mut()
+                && op.inserted.is_empty() {
                     if byte_offset + removed.len() == op.byte_offset {
                         op.removed.insert_str(0, removed);
                         op.byte_offset = byte_offset;
@@ -868,8 +866,6 @@ impl Document {
                         return;
                     }
                 }
-            }
-        }
 
         self.last_edit_kind = Some(kind);
         self.last_edit_time = Some(now);

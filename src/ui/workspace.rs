@@ -260,12 +260,11 @@ impl FilepadApp {
             .and_then(|t| t.document.path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())))
             .or_else(|| self.sidebar_root.clone())
             .or_else(|| std::env::current_dir().ok());
-        if let Some(dir) = root {
-            if self.sidebar_root.as_ref() != Some(&dir) || self.sidebar_files.is_empty() {
+        if let Some(dir) = root
+            && (self.sidebar_root.as_ref() != Some(&dir) || self.sidebar_files.is_empty()) {
                 self.sidebar_files = collect_folder_files(&dir, 500);
                 self.sidebar_root = Some(dir);
             }
-        }
     }
 
     fn quick_open_candidates(&self) -> Vec<PathBuf> {
