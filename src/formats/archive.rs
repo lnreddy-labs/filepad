@@ -25,7 +25,7 @@ pub fn list_zip_entries(path: &Path, max_entries: usize) -> Result<Vec<ArchiveEn
     for i in 0..count {
         let entry = archive.by_index(i)?;
         entries.push(ArchiveEntry {
-            name: entry.name().to_string(),
+            name: entry.name()?.into_owned(),
             is_dir: entry.is_dir(),
             compressed_size: entry.compressed_size(),
             uncompressed_size: entry.size(),
