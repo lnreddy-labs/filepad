@@ -50,7 +50,7 @@ pub fn query_sqlite_table_page(
 
     let sql = format!("SELECT * FROM {quoted} LIMIT ?1 OFFSET ?2");
     let mut stmt = conn.prepare(&sql)?;
-    let columns: Vec<String> = stmt.column_names().iter().map(|s| (*s).to_string()).collect();
+    let columns: Vec<String> = stmt.column_names().map(ToOwned::to_owned).collect();
     let col_count = columns.len();
 
     let offset = page.saturating_mul(rpp) as i64;

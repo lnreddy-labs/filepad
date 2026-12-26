@@ -1580,15 +1580,38 @@ impl FilepadApp {
         cx.notify();
     }
 
+    fn is_safe_external_url(url: &str) -> bool {
+        let trimmed = url.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        let allowed_scheme = lower.starts_with("https://")
+            || lower.starts_with("http://")
+            || lower.starts_with("mailto:");
+        if !allowed_scheme {
+            return false;
+        }
+        // Reject control characters and whitespace that could confuse OS URI handlers.
+        if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return false;
+        }
+        true
+    }
+
     fn open_external_url(&mut self, url: &str, cx: &mut Context<Self>) {
+        let trimmed = url.trim();
+        if !Self::is_safe_external_url(trimmed) {
+            self.set_status("Blocked unsupported or unsafe link scheme");
+            cx.notify();
+            return;
+        }
         let res = if cfg!(target_os = "macos") {
-            std::process::Command::new("open").arg(url).spawn()
+            std::process::Command::new("open").arg(trimmed).spawn()
         } else if cfg!(target_os = "windows") {
-            std::process::Command::new("cmd")
-                .args(["/C", "start", "", url])
+            // Use rundll32 directly instead of cmd.exe to eliminate shell metacharacter injection.
+            std::process::Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", trimmed])
                 .spawn()
         } else {
-            std::process::Command::new("xdg-open").arg(url).spawn()
+            std::process::Command::new("xdg-open").arg(trimmed).spawn()
         };
         if let Err(e) = res {
             self.set_status(format!("Failed to open link: {e}"));
