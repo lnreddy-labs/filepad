@@ -1,17 +1,20 @@
+pub mod archive_view;
 pub mod cache;
 pub mod diff_view;
 pub mod hex_view;
+pub mod image_view;
 pub mod json_view;
 pub mod log_view;
 pub mod markdown_view;
+pub mod sqlite_view;
 pub mod structured_view;
 pub mod table_view;
 pub mod text_editor;
 
 pub use cache::ViewCache;
 pub use text_editor::{
-    EditorMouseDownFn, EditorMouseMoveFn, EditorMouseUpFn, EditorOptions, EditorScrollWheelFn,
-    TextEditorCallbacks,
+    EditorContextMenuFn, EditorMouseDownFn, EditorMouseMoveFn, EditorMouseUpFn, EditorOptions,
+    EditorScrollWheelFn, TextEditorCallbacks,
 };
 
 use crate::document::{Document, FileKind, ViewMode};
@@ -29,6 +32,8 @@ pub type ViewerSortAction = Box<dyn Fn(Option<(usize, bool)>, &mut Window, &mut 
 pub type ViewerSplitAction = Box<dyn Fn(f32, &mut Window, &mut gpui::App)>;
 pub type ViewerOffsetAction = Box<dyn Fn(usize, &mut Window, &mut gpui::App)>;
 pub type ViewerPageAction = Box<dyn Fn(usize, &mut Window, &mut gpui::App)>;
+pub type ViewerZoomAction = Box<dyn Fn(Option<f32>, &mut Window, &mut gpui::App)>;
+pub type ViewerTableEditAction = Box<dyn Fn(usize, usize, String, &mut Window, &mut gpui::App)>;
 
 fn empty_collapsed_set() -> &'static HashSet<String> {
     static EMPTY: OnceLock<HashSet<String>> = OnceLock::new();
@@ -42,10 +47,16 @@ pub struct ViewerState<'a> {
     pub table_sort: Option<(usize, bool)>,
     pub table_delimiter: Option<char>,
     pub table_page: usize,
+    pub table_editing_cell: Option<(usize, usize)>,
+    pub table_editing_text: &'a str,
     pub log_query: &'a str,
     pub log_page: usize,
     pub log_follow: bool,
     pub hex_selected_offset: usize,
+    pub hex_stream_bytes: Option<&'a [u8]>,
+    pub image_zoom: Option<f32>,
+    pub sqlite_table: Option<&'a str>,
+    pub sqlite_page: usize,
     pub editor_word_wrap: bool,
     pub editor_font_size: f32,
     pub editor_tab_size: usize,
@@ -61,10 +72,16 @@ impl Default for ViewerState<'static> {
             table_sort: None,
             table_delimiter: None,
             table_page: 0,
+            table_editing_cell: None,
+            table_editing_text: "",
             log_query: "",
             log_page: 0,
             log_follow: false,
             hex_selected_offset: 0,
+            hex_stream_bytes: None,
+            image_zoom: None,
+            sqlite_table: None,
+            sqlite_page: 0,
             editor_word_wrap: false,
             editor_font_size: 13.5,
             editor_tab_size: 4,
@@ -85,12 +102,17 @@ pub struct ViewerCallbacks {
     pub on_table_page: ViewerPageAction,
     pub on_table_copy_json: ViewerClickAction,
     pub on_table_copy_markdown: ViewerClickAction,
+    pub on_table_edit_cell: ViewerTableEditAction,
     pub on_hex_prev: ViewerClickAction,
     pub on_hex_next: ViewerClickAction,
     pub on_hex_select_offset: ViewerOffsetAction,
     pub on_log_filter: ViewerFilterAction,
     pub on_log_page: ViewerPageAction,
     pub on_log_toggle_follow: ViewerClickAction,
+    pub on_image_zoom: ViewerZoomAction,
+    pub on_archive_open_entry: ViewerPathAction,
+    pub on_sqlite_select_table: ViewerPathAction,
+    pub on_sqlite_page: ViewerPageAction,
     pub on_open_url: ViewerPathAction,
     pub on_split_ratio: ViewerSplitAction,
     pub editor: TextEditorCallbacks,
@@ -140,6 +162,7 @@ pub fn render_document_view_ex(
             doc,
             theme,
             state.hex_selected_offset,
+            state.hex_stream_bytes,
             cb.on_hex_prev,
             cb.on_hex_next,
             cb.on_hex_select_offset,
@@ -174,6 +197,7 @@ pub fn render_document_view_ex(
                     on_mouse_move: cb.editor.on_mouse_move.clone(),
                     on_mouse_up: cb.editor.on_mouse_up.clone(),
                     on_scroll_wheel: cb.editor.on_scroll_wheel.clone(),
+                    on_context_menu: cb.editor.on_context_menu.clone(),
                 },
             );
             let right_cb = ViewerCallbacks {
@@ -188,12 +212,17 @@ pub fn render_document_view_ex(
                 on_table_page: cb.on_table_page,
                 on_table_copy_json: cb.on_table_copy_json,
                 on_table_copy_markdown: cb.on_table_copy_markdown,
+                on_table_edit_cell: cb.on_table_edit_cell,
                 on_hex_prev: cb.on_hex_prev,
                 on_hex_next: cb.on_hex_next,
                 on_hex_select_offset: cb.on_hex_select_offset,
                 on_log_filter: cb.on_log_filter,
                 on_log_page: cb.on_log_page,
                 on_log_toggle_follow: cb.on_log_toggle_follow,
+                on_image_zoom: cb.on_image_zoom,
+                on_archive_open_entry: cb.on_archive_open_entry,
+                on_sqlite_select_table: cb.on_sqlite_select_table,
+                on_sqlite_page: cb.on_sqlite_page,
                 on_open_url: cb.on_open_url,
                 on_split_ratio: Box::new(|_, _, _| {}),
                 editor: cb.editor,
@@ -274,11 +303,14 @@ fn render_preview(
             state.table_delimiter,
             state.table_sort,
             state.table_page,
+            state.table_editing_cell,
+            state.table_editing_text,
             cb.on_table_delimiter,
             cb.on_table_sort,
             cb.on_table_page,
             cb.on_table_copy_json,
             cb.on_table_copy_markdown,
+            cb.on_table_edit_cell,
         ),
         FileKind::Log => log_view::render_log_view(
             doc,
@@ -292,10 +324,25 @@ fn render_preview(
             cb.on_log_toggle_follow,
         ),
         FileKind::Diff => diff_view::render_diff_view(doc, theme),
+        FileKind::Image => {
+            image_view::render_image_view(doc, theme, state.image_zoom, cb.on_image_zoom)
+        }
+        FileKind::Archive => {
+            archive_view::render_archive_view(doc, theme, cb.on_archive_open_entry)
+        }
+        FileKind::Sqlite => sqlite_view::render_sqlite_view(
+            doc,
+            theme,
+            state.sqlite_table,
+            state.sqlite_page,
+            cb.on_sqlite_select_table,
+            cb.on_sqlite_page,
+        ),
         FileKind::Binary => hex_view::render_hex_view(
             doc,
             theme,
             state.hex_selected_offset,
+            state.hex_stream_bytes,
             cb.on_hex_prev,
             cb.on_hex_next,
             cb.on_hex_select_offset,

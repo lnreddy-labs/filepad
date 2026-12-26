@@ -97,6 +97,8 @@ pub struct AppSettings {
     pub external_diff_tool: Option<String>,
     #[serde(default)]
     pub follow_logs_default: bool,
+    #[serde(default)]
+    pub sidebar_open: bool,
 }
 
 fn default_font_size() -> f32 {
@@ -121,6 +123,7 @@ impl Default for AppSettings {
             use_spaces: true,
             external_diff_tool: None,
             follow_logs_default: false,
+            sidebar_open: false,
         }
     }
 }

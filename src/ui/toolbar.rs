@@ -8,6 +8,7 @@ pub type ToolbarAction = Box<dyn Fn(&ClickEvent, &mut gpui::Window, &mut gpui::A
 pub type ToolbarModeAction = Box<dyn Fn(ViewMode, &mut gpui::Window, &mut gpui::App)>;
 
 pub struct ToolbarCallbacks {
+    pub on_toggle_sidebar: ToolbarAction,
     pub on_open: ToolbarAction,
     pub on_save: ToolbarAction,
     pub on_undo: ToolbarAction,
@@ -15,6 +16,8 @@ pub struct ToolbarCallbacks {
     pub on_format: ToolbarAction,
     pub on_copy: ToolbarAction,
     pub on_toggle_wrap: ToolbarAction,
+    pub on_stream_prev: ToolbarAction,
+    pub on_stream_next: ToolbarAction,
     pub on_mode: ToolbarModeAction,
 }
 
@@ -40,6 +43,7 @@ fn compact_breadcrumb(doc: &Document) -> String {
 pub fn render_toolbar(
     doc: Option<&Document>,
     word_wrap: bool,
+    sidebar_open: bool,
     theme: &Theme,
     cb: ToolbarCallbacks,
 ) -> AnyElement {
@@ -53,9 +57,11 @@ pub fn render_toolbar(
     let can_undo = doc.map(|d| d.can_undo()).unwrap_or(false);
     let can_redo = doc.map(|d| d.can_redo()).unwrap_or(false);
     let supports_preview = doc.map(|d| d.kind.supports_preview()).unwrap_or(false);
+    let is_streaming = doc.map(|d| d.is_streaming).unwrap_or(false);
 
     let active_mode = doc.map(|d| d.view_mode);
 
+    let on_toggle_sidebar = cb.on_toggle_sidebar;
     let on_open = cb.on_open;
     let on_save = cb.on_save;
     let on_undo = cb.on_undo;
@@ -63,6 +69,8 @@ pub fn render_toolbar(
     let on_format = cb.on_format;
     let on_copy = cb.on_copy;
     let on_toggle_wrap = cb.on_toggle_wrap;
+    let on_stream_prev = cb.on_stream_prev;
+    let on_stream_next = cb.on_stream_next;
     let on_mode = std::rc::Rc::new(cb.on_mode);
 
     let mut mode_pills = div()
@@ -164,10 +172,17 @@ pub fn render_toolbar(
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
+                .child(action_btn(
+                    "tb-sidebar",
+                    "Files",
+                    true,
+                    sidebar_open,
+                    on_toggle_sidebar,
+                ))
                 .child(
                     div()
                         .text_xs()
@@ -183,6 +198,22 @@ pub fn render_toolbar(
                 .flex_row()
                 .items_center()
                 .gap(px(2.0))
+                .when(is_streaming, |el| {
+                    el.child(action_btn(
+                        "tb-stream-prev",
+                        "◀",
+                        true,
+                        false,
+                        on_stream_prev,
+                    ))
+                    .child(action_btn(
+                        "tb-stream-next",
+                        "▶",
+                        true,
+                        false,
+                        on_stream_next,
+                    ))
+                })
                 .child(action_btn("tb-open", "Open", true, false, on_open))
                 .child(action_btn("tb-save", "Save", doc.is_some(), false, on_save))
                 .child(action_btn("tb-undo", "Undo", can_undo, false, on_undo))

@@ -20,18 +20,21 @@ fn compare_cells(a: &str, b: &str) -> Ordering {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn render_table_view<FDelim, FSort, FPage, FCopyJson, FCopyMd>(
+pub fn render_table_view<FDelim, FSort, FPage, FCopyJson, FCopyMd, FEditCell>(
     doc: &Document,
     cached: Option<&TableData>,
     theme: &Theme,
     delimiter_override: Option<char>,
     sort: Option<(usize, bool)>,
     table_page: usize,
+    editing_cell: Option<(usize, usize)>,
+    editing_text: &str,
     on_delimiter: FDelim,
     on_sort: FSort,
     on_page: FPage,
     on_copy_json: FCopyJson,
     on_copy_markdown: FCopyMd,
+    on_edit_cell: FEditCell,
 ) -> AnyElement
 where
     FDelim: Fn(Option<char>, &mut gpui::Window, &mut gpui::App) + 'static,
@@ -39,10 +42,12 @@ where
     FPage: Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static,
     FCopyJson: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     FCopyMd: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    FEditCell: Fn(usize, usize, String, &mut gpui::Window, &mut gpui::App) + 'static,
 {
     let on_delimiter = Rc::new(on_delimiter);
     let on_sort = Rc::new(on_sort);
     let on_page = Rc::new(on_page);
+    let on_edit_cell = Rc::new(on_edit_cell);
 
     let effective_delim = delimiter_override.unwrap_or_else(|| {
         if doc.kind == FileKind::Tsv {
@@ -341,6 +346,7 @@ where
 
     let mut body = div().flex().flex_col();
     for (display_idx, &src_idx) in row_indices.iter().enumerate() {
+        let global_row_idx = row_offset + src_idx;
         let row = &table.rows[src_idx];
         let bg = if display_idx % 2 == 0 {
             theme.bg_surface
@@ -363,24 +369,56 @@ where
                     .text_color(theme.text_muted)
                     .border_r_1()
                     .border_color(theme.border_subtle)
-                    .child(SharedString::from((row_offset + src_idx + 1).to_string())),
+                    .child(SharedString::from((global_row_idx + 1).to_string())),
             );
         for c in 0..table.headers.len() {
             let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
-            row_el = row_el.child(
-                div()
-                    .min_w(px(140.0))
-                    .flex_shrink_0()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .text_xs()
-                    .text_color(theme.text_primary)
-                    .border_r_1()
-                    .border_color(theme.border_subtle)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .child(SharedString::from(cell.to_string())),
-            );
+            let is_editing = editing_cell == Some((global_row_idx, c));
+            if is_editing {
+                row_el = row_el.child(
+                    div()
+                        .id(SharedString::from(format!("table-cell-{global_row_idx}-{c}")))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .min_w(px(140.0))
+                        .flex_shrink_0()
+                        .px(px(7.0))
+                        .py(px(4.0))
+                        .text_xs()
+                        .bg(theme.bg_input)
+                        .border_1()
+                        .border_color(theme.border_focus)
+                        .text_color(theme.text_primary)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(SharedString::from(editing_text.to_string()))
+                        .child(div().w(px(1.5)).h(px(13.0)).bg(theme.caret_color)),
+                );
+            } else {
+                let on_edit = on_edit_cell.clone();
+                let current_val = cell.to_string();
+                row_el = row_el.child(
+                    div()
+                        .id(SharedString::from(format!("table-cell-{global_row_idx}-{c}")))
+                        .min_w(px(140.0))
+                        .flex_shrink_0()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .text_xs()
+                        .text_color(theme.text_primary)
+                        .border_r_1()
+                        .border_color(theme.border_subtle)
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.hover_bg))
+                        .on_click(move |_ev, window, cx| {
+                            on_edit(global_row_idx, c, current_val.clone(), window, cx);
+                        })
+                        .child(SharedString::from(cell.to_string())),
+                );
+            }
         }
         body = body.child(row_el);
     }

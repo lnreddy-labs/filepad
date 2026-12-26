@@ -1,12 +1,16 @@
 //! Pure-Rust file format detection, parsing, formatting, and search modules.
 
+pub mod archive;
 pub mod code;
 pub mod detect;
 pub mod hex;
+pub mod image_meta;
 pub mod json;
+pub mod large_file;
 pub mod log;
 pub mod markdown;
 pub mod search;
+pub mod sqlite;
 pub mod structured;
 pub mod table;
 pub mod text_nav;
@@ -15,15 +19,21 @@ use std::path::Path;
 
 use crate::document::{Encoding, FileKind, LineEnding};
 
+pub use archive::{ArchiveEntry, list_zip_entries, read_zip_entry_text};
 pub use code::{Token, TokenKind, tokenize_line, tokenize_text};
 pub use detect::{detect_encoding, detect_file_kind, is_binary_bytes};
 pub use hex::{
     ByteInspection, DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE, HexPage, HexRow,
     find_hex_or_ascii, format_hex_dump, format_hex_page, inspect_bytes_at,
 };
+pub use image_meta::read_image_dimensions;
 pub use json::{
     JsonError, JsonNodeKind, JsonStats, JsonTreeRow, JsonValidation, flatten_json, minify_json,
     pretty_print_json, validate_json,
+};
+pub use large_file::{
+    LARGE_FILE_STREAM_THRESHOLD, STREAM_TEXT_WINDOW_BYTES, collect_folder_files, read_file_range,
+    read_text_window,
 };
 pub use log::{LogLevel, LogLine, LogSummary, ParsedLog, classify_log_line, filter_log_lines, parse_log};
 pub use markdown::{MarkdownBlock, parse_markdown};
@@ -31,13 +41,14 @@ pub use search::{
     FolderSearchHit, SearchMatch, SearchOptions, find_matches, find_matches_ex,
     find_matches_limited, next_match_index, prev_match_index, replace_matches, search_in_folder,
 };
+pub use sqlite::{SqliteTablePage, list_sqlite_tables, query_sqlite_table_page};
 pub use structured::{
     StructuredError, StructuredValidation, pretty_print_toml, pretty_print_xml, pretty_print_yaml,
     validate_toml, validate_xml, validate_yaml,
 };
 pub use table::{
     ColumnKind, ColumnStats, TableData, parse_csv, parse_table, parse_table_page, parse_tsv,
-    sniff_delimiter, table_to_json, table_to_markdown,
+    sniff_delimiter, table_to_json, table_to_markdown, update_csv_cell,
 };
 pub use text_nav::{next_word_col, prev_word_col, selection_char_count, word_bounds_at};
 
@@ -53,6 +64,18 @@ pub struct FileAnalysis {
 
 /// Analyze raw file bytes to detect binary status, encoding, line endings, and `FileKind`.
 pub fn analyze_file(path: Option<&Path>, bytes: &[u8]) -> FileAnalysis {
+    if let Some(p) = path
+        && let Some(special) = detect::detect_special_extension(p)
+    {
+        return FileAnalysis {
+            kind: special,
+            encoding: Encoding::Utf8,
+            line_ending: LineEnding::Lf,
+            is_binary: true,
+            preview_text: String::new(),
+        };
+    }
+
     let is_binary = is_binary_bytes(bytes);
     if is_binary {
         return FileAnalysis {

@@ -103,7 +103,14 @@ pub fn detect_encoding(bytes: &[u8]) -> Encoding {
 }
 
 /// Detect `FileKind` using binary flag, path extension/filename, shebang, and content sniffing.
+/// Image, Archive, and SQLite extensions are recognized even when `is_binary` is true.
 pub fn detect_file_kind(path: Option<&Path>, text: &str, is_binary: bool) -> FileKind {
+    if let Some(p) = path
+        && let Some(special) = detect_special_extension(p)
+    {
+        return special;
+    }
+
     if is_binary {
         return FileKind::Binary;
     }
@@ -132,7 +139,24 @@ pub fn detect_file_kind(path: Option<&Path>, text: &str, is_binary: bool) -> Fil
     FileKind::PlainText
 }
 
+pub(crate) fn detect_special_extension(path: &Path) -> Option<FileKind> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" => Some(FileKind::Image),
+        "zip" => Some(FileKind::Archive),
+        "db" | "sqlite" | "sqlite3" => Some(FileKind::Sqlite),
+        _ => None,
+    }
+}
+
 fn detect_by_path(path: &Path) -> Option<FileKind> {
+    if let Some(special) = detect_special_extension(path) {
+        return Some(special);
+    }
+
     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
         let lower = name.to_ascii_lowercase();
         match lower.as_str() {
@@ -183,10 +207,9 @@ fn detect_by_path(path: &Path) -> Option<FileKind> {
         "cs" => FileKind::Code("C#".to_string()),
         "rb" => FileKind::Code("Ruby".to_string()),
         "php" => FileKind::Code("PHP".to_string()),
-        "exe" | "dll" | "so" | "dylib" | "bin" | "dat" | "wasm" | "png" | "jpg" | "jpeg"
-        | "gif" | "bmp" | "ico" | "webp" | "pdf" | "zip" | "tar" | "gz" | "7z" | "rar" | "mp3"
-        | "mp4" | "wav" | "ogg" | "flac" | "avi" | "mkv" | "ttf" | "otf" | "woff" | "woff2"
-        | "pdb" | "lib" | "obj" | "o" | "a" => FileKind::Binary,
+        "exe" | "dll" | "so" | "dylib" | "bin" | "dat" | "wasm" | "pdf" | "tar" | "gz" | "7z"
+        | "rar" | "mp3" | "mp4" | "wav" | "ogg" | "flac" | "avi" | "mkv" | "ttf" | "otf"
+        | "woff" | "woff2" | "pdb" | "lib" | "obj" | "o" | "a" => FileKind::Binary,
         _ => return None,
     };
 
@@ -440,6 +463,26 @@ mod tests {
         assert_eq!(
             detect_file_kind(Some(Path::new("app.properties")), "a=b", false),
             FileKind::Code("ini".to_string())
+        );
+    }
+
+    #[test]
+    fn detects_image_archive_and_sqlite_even_when_binary() {
+        assert_eq!(
+            detect_file_kind(Some(Path::new("photo.png")), "", true),
+            FileKind::Image
+        );
+        assert_eq!(
+            detect_file_kind(Some(Path::new("pic.JPG")), "", true),
+            FileKind::Image
+        );
+        assert_eq!(
+            detect_file_kind(Some(Path::new("bundle.zip")), "", true),
+            FileKind::Archive
+        );
+        assert_eq!(
+            detect_file_kind(Some(Path::new("data.sqlite3")), "", true),
+            FileKind::Sqlite
         );
     }
 }

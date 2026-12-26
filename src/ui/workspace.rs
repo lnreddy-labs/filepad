@@ -1,10 +1,14 @@
-use crate::document::{Document, EditKind, FileKind, TabState, ViewMode, split_lines_cr_aware};
+use crate::document::{
+    Document, EditKind, Encoding, FileKind, LineEnding, TabState, ViewMode, split_lines_cr_aware,
+};
 use crate::formats::{
-    DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE, FolderSearchHit, SearchOptions, analyze_file,
-    find_matches_ex, minify_json, next_match_index, next_word_col, parse_table, prev_match_index,
-    prev_word_col, pretty_print_json, pretty_print_toml, pretty_print_xml, pretty_print_yaml,
-    replace_matches, search_in_folder, selection_char_count, table_to_json, table_to_markdown,
-    word_bounds_at,
+    DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE, FolderSearchHit, LARGE_FILE_STREAM_THRESHOLD,
+    STREAM_TEXT_WINDOW_BYTES, SearchOptions, analyze_file, collect_folder_files, detect_encoding,
+    detect_file_kind, find_matches_ex, minify_json, next_match_index, next_word_col, parse_table,
+    prev_match_index, prev_word_col, pretty_print_json, pretty_print_toml, pretty_print_xml,
+    pretty_print_yaml, read_file_range, read_text_window, read_zip_entry_text, replace_matches,
+    search_in_folder, selection_char_count, sniff_delimiter, table_to_json, table_to_markdown,
+    update_csv_cell, word_bounds_at,
 };
 use crate::session::{
     AppSettings, SessionState, TabSessionMeta, load_recovery_buffers, load_session, load_settings,
@@ -12,8 +16,11 @@ use crate::session::{
 };
 use crate::theme::Theme;
 use crate::ui::command_palette::{PaletteCommand, filter_commands, render_command_palette};
+use crate::ui::context_menu::{ContextMenuItem, render_context_menu};
 use crate::ui::find_bar::{FindBarCallbacks, FindBarState, render_find_bar};
+use crate::ui::quick_open::{filter_quick_open_files, render_quick_open};
 use crate::ui::settings_modal::{SettingsModalCallbacks, render_settings_modal};
+use crate::ui::sidebar::render_sidebar;
 use crate::ui::status_bar::{StatusBarCallbacks, render_status_bar};
 use crate::ui::tab_bar::{TabBarProps, render_close_confirm_modal, render_tab_bar};
 use crate::ui::toolbar::{ToolbarCallbacks, render_toolbar};
@@ -37,6 +44,12 @@ const MIN_FONT_SIZE: f32 = 10.0;
 const MAX_FONT_SIZE: f32 = 24.0;
 const FONT_SIZE_STEP: f32 = 1.0;
 
+#[derive(Debug, Clone, Copy)]
+enum ContextMenuTarget {
+    Editor,
+    Tab(usize),
+}
+
 pub struct FilepadApp {
     pub tabs: Vec<TabState>,
     pub active_index: usize,
@@ -44,6 +57,17 @@ pub struct FilepadApp {
     pub theme: Theme,
     pub settings: AppSettings,
     pub settings_open: bool,
+    pub editing_diff_tool: bool,
+    pub diff_tool_draft: String,
+    pub diff_tool_cursor: usize,
+    pub sidebar_open: bool,
+    pub sidebar_root: Option<PathBuf>,
+    pub sidebar_files: Vec<PathBuf>,
+    pub quick_open_open: bool,
+    pub quick_open_query: String,
+    pub quick_open_cursor: usize,
+    pub quick_open_selected: usize,
+    context_menu: Option<(f32, f32, ContextMenuTarget)>,
     pub find_open: bool,
     pub find_query_cursor: usize,
     pub replace_open: bool,
@@ -77,10 +101,16 @@ pub struct FilepadApp {
     pub table_sort: Option<(usize, bool)>,
     pub table_delimiter: Option<char>,
     pub table_page: usize,
+    pub csv_editing_cell: Option<(usize, usize)>,
+    pub csv_edit_text: String,
+    pub csv_edit_cursor: usize,
     pub log_query: String,
     pub log_page: usize,
     pub log_follow: bool,
     pub hex_selected_offset: usize,
+    pub image_zoom: Option<f32>,
+    pub sqlite_table: Option<String>,
+    pub sqlite_page: usize,
     pub word_wrap: bool,
     pub font_size: f32,
     pub last_window_title: String,
@@ -111,6 +141,17 @@ impl FilepadApp {
             word_wrap: settings.word_wrap,
             font_size: settings.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE),
             log_follow: settings.follow_logs_default,
+            sidebar_open: settings.sidebar_open,
+            sidebar_root: None,
+            sidebar_files: Vec::new(),
+            quick_open_open: false,
+            quick_open_query: String::new(),
+            quick_open_cursor: 0,
+            quick_open_selected: 0,
+            context_menu: None,
+            editing_diff_tool: false,
+            diff_tool_draft: String::new(),
+            diff_tool_cursor: 0,
             settings,
             settings_open: false,
             find_open: false,
@@ -146,9 +187,15 @@ impl FilepadApp {
             table_sort: None,
             table_delimiter: None,
             table_page: 0,
+            csv_editing_cell: None,
+            csv_edit_text: String::new(),
+            csv_edit_cursor: 0,
             log_query: String::new(),
             log_page: 0,
             hex_selected_offset: 0,
+            image_zoom: None,
+            sqlite_table: None,
+            sqlite_page: 0,
             last_window_title: String::new(),
             view_cache: ViewCache::default(),
             is_dragging_selection: false,
@@ -192,22 +239,35 @@ impl FilepadApp {
             app.set_status(format!("Recovered {recovered_count} unsaved buffer(s)"));
         }
 
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(EXTERNAL_POLL_INTERVAL).await;
-                let alive = this.update(cx, |app, cx| {
-                    if app.poll_external_changes() {
-                        cx.notify();
-                    }
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        if app.sidebar_open {
+            app.refresh_sidebar_files();
+        }
 
         app
+    }
+
+    fn refresh_sidebar_files(&mut self) {
+        let root = self
+            .active_tab()
+            .and_then(|t| t.document.path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())))
+            .or_else(|| self.sidebar_root.clone())
+            .or_else(|| std::env::current_dir().ok());
+        if let Some(dir) = root {
+            if self.sidebar_root.as_ref() != Some(&dir) || self.sidebar_files.is_empty() {
+                self.sidebar_files = collect_folder_files(&dir, 500);
+                self.sidebar_root = Some(dir);
+            }
+        }
+    }
+
+    fn quick_open_candidates(&self) -> Vec<PathBuf> {
+        let mut out = self.sidebar_files.clone();
+        for p in &self.recent_files {
+            if !out.contains(p) {
+                out.push(p.clone());
+            }
+        }
+        out
     }
 
     fn search_opts(&self, case_sensitive: bool) -> SearchOptions {
@@ -241,6 +301,7 @@ impl FilepadApp {
     fn save_active_recovery(&self) {
         if let Some(tab) = self.active_tab()
             && tab.document.dirty
+            && !tab.document.is_streaming
         {
             let _ = save_recovery_buffer(
                 tab.document.id,
@@ -323,17 +384,19 @@ impl FilepadApp {
         id
     }
 
-    fn poll_external_changes(&mut self) -> bool {
+    fn poll_external_changes(&mut self) {
         if self.last_external_poll.elapsed() < EXTERNAL_POLL_INTERVAL {
-            return false;
+            return;
         }
         self.last_external_poll = Instant::now();
         let active_idx = self.active_index;
         let log_follow = self.log_follow;
         let mut should_auto_reload_active = false;
-        let mut any_changed = false;
 
         for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            if tab.document.is_streaming {
+                continue;
+            }
             let Some(ref path) = tab.document.path else {
                 continue;
             };
@@ -344,9 +407,6 @@ impl FilepadApp {
                 continue;
             };
             if tab.document.disk_modified != Some(modified) {
-                if !tab.document.externally_changed {
-                    any_changed = true;
-                }
                 tab.document.externally_changed = true;
                 if idx == active_idx
                     && log_follow
@@ -359,21 +419,35 @@ impl FilepadApp {
         }
 
         if should_auto_reload_active {
-            if self.reload_tab_inner(active_idx) {
-                any_changed = true;
-            }
+            let _ = self.reload_tab_inner(active_idx);
             if let Some(tab) = self.tabs.get(active_idx) {
                 let total_lines = split_lines_cr_aware(&tab.document.text).len();
                 self.log_page = total_lines.div_ceil(500).saturating_sub(1);
             }
         }
-        any_changed
     }
 
     fn reload_tab_inner(&mut self, idx: usize) -> bool {
         let Some(path) = self.tabs.get(idx).and_then(|t| t.document.path.clone()) else {
             return false;
         };
+        let is_streaming = self.tabs.get(idx).is_some_and(|t| t.document.is_streaming);
+        if is_streaming {
+            let offset = self.tabs.get(idx).map(|t| t.document.stream_offset).unwrap_or(0);
+            if let Ok((text, actual_offset, total_len)) =
+                read_text_window(&path, offset, STREAM_TEXT_WINDOW_BYTES)
+                && let Some(tab) = self.tabs.get_mut(idx)
+            {
+                tab.document.text = text;
+                tab.document.stream_offset = actual_offset;
+                tab.document.stream_window_bytes = tab.document.text.len();
+                tab.document.total_file_bytes = total_len;
+                tab.document.revision = tab.document.revision.wrapping_add(1);
+                tab.document.refresh_disk_mtime();
+                return true;
+            }
+            return false;
+        }
         let Ok(bytes) = std::fs::read(&path) else {
             return false;
         };
@@ -406,6 +480,56 @@ impl FilepadApp {
         }
     }
 
+    pub fn stream_step(&mut self, dir: isize, cx: &mut Context<Self>) {
+        let Some((path, offset, total)) = self.active_tab().and_then(|t| {
+            if t.document.is_streaming {
+                Some((
+                    t.document.path.clone()?,
+                    t.document.stream_offset,
+                    t.document.total_file_bytes,
+                ))
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+        let step = STREAM_TEXT_WINDOW_BYTES as u64;
+        let next_offset = if dir >= 0 {
+            offset.saturating_add(step).min(total.saturating_sub(step.min(total)))
+        } else {
+            offset.saturating_sub(step)
+        };
+        match read_text_window(&path, next_offset, STREAM_TEXT_WINDOW_BYTES) {
+            Ok((text, actual_offset, total_len)) => {
+                if let Some(tab) = self.active_tab_mut() {
+                    tab.document.text = text;
+                    tab.document.stream_offset = actual_offset;
+                    tab.document.stream_window_bytes = tab.document.text.len();
+                    tab.document.total_file_bytes = total_len;
+                    tab.document.cursor_line = 0;
+                    tab.document.cursor_col = 0;
+                    tab.scroll_offset_lines = 0;
+                    tab.document.revision = tab.document.revision.wrapping_add(1);
+                }
+                self.set_status(format!(
+                    "Window {} – {} of {}",
+                    Document::format_size(actual_offset as usize),
+                    Document::format_size(
+                        actual_offset.saturating_add(STREAM_TEXT_WINDOW_BYTES as u64).min(total_len)
+                            as usize
+                    ),
+                    Document::format_size(total_len as usize)
+                ));
+                cx.notify();
+            }
+            Err(e) => {
+                self.set_status(format!("Stream read failed: {e}"));
+                cx.notify();
+            }
+        }
+    }
+
     pub fn active_tab(&self) -> Option<&TabState> {
         self.tabs.get(self.active_index)
     }
@@ -414,11 +538,24 @@ impl FilepadApp {
         self.tabs.get_mut(self.active_index)
     }
 
+    fn reset_per_tab_viewer_state(&mut self) {
+        self.table_page = 0;
+        self.csv_editing_cell = None;
+        self.csv_edit_text.clear();
+        self.csv_edit_cursor = 0;
+        self.log_page = 0;
+        self.hex_selected_offset = 0;
+        self.image_zoom = None;
+        self.sqlite_table = None;
+        self.sqlite_page = 0;
+    }
+
     pub fn new_tab(&mut self, cx: &mut Context<Self>) {
         let id = self.alloc_id();
         let doc = Document::new_untitled(id);
         self.tabs.push(TabState::new(doc));
         self.active_index = self.tabs.len() - 1;
+        self.reset_per_tab_viewer_state();
         self.clear_status();
         self.persist_session();
         cx.notify();
@@ -455,6 +592,38 @@ impl FilepadApp {
         } else if self.active_index >= self.tabs.len() {
             self.active_index = self.tabs.len() - 1;
         }
+        self.reset_per_tab_viewer_state();
+        self.persist_session();
+        cx.notify();
+    }
+
+    pub fn close_other_tabs(&mut self, keep_idx: usize, cx: &mut Context<Self>) {
+        if keep_idx >= self.tabs.len() {
+            return;
+        }
+        let keep = self.tabs.remove(keep_idx);
+        for tab in self.tabs.drain(..) {
+            remove_recovery_buffer(tab.document.id);
+            self.view_cache.remove_doc(tab.document.id);
+        }
+        self.tabs.push(keep);
+        self.active_index = 0;
+        self.reset_per_tab_viewer_state();
+        self.persist_session();
+        cx.notify();
+    }
+
+    pub fn close_tabs_to_right(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if idx + 1 >= self.tabs.len() {
+            return;
+        }
+        for tab in self.tabs.drain((idx + 1)..) {
+            remove_recovery_buffer(tab.document.id);
+            self.view_cache.remove_doc(tab.document.id);
+        }
+        if self.active_index >= self.tabs.len() {
+            self.active_index = self.tabs.len().saturating_sub(1);
+        }
         self.persist_session();
         cx.notify();
     }
@@ -462,10 +631,11 @@ impl FilepadApp {
     pub fn select_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
         if idx < self.tabs.len() {
             self.active_index = idx;
-            self.table_page = 0;
-            self.log_page = 0;
-            self.hex_selected_offset = 0;
+            self.reset_per_tab_viewer_state();
             self.sync_find_cursor();
+            if self.sidebar_open {
+                self.refresh_sidebar_files();
+            }
             self.persist_session();
             cx.notify();
         }
@@ -474,9 +644,7 @@ impl FilepadApp {
     pub fn cycle_tab(&mut self, cx: &mut Context<Self>) {
         if !self.tabs.is_empty() {
             self.active_index = (self.active_index + 1) % self.tabs.len();
-            self.table_page = 0;
-            self.log_page = 0;
-            self.hex_selected_offset = 0;
+            self.reset_per_tab_viewer_state();
             self.sync_find_cursor();
             self.persist_session();
             cx.notify();
@@ -506,7 +674,6 @@ impl FilepadApp {
     }
 
     fn open_path_inner(&mut self, path: &Path, persist: bool) {
-        // Prevent duplicate tabs for the same file path.
         if let Some(existing_idx) = self.tabs.iter().position(|tab| {
             tab.document
                 .path
@@ -515,9 +682,85 @@ impl FilepadApp {
         }) {
             self.active_index = existing_idx;
             self.record_recent(path.to_path_buf());
+            self.reset_per_tab_viewer_state();
             self.sync_find_cursor();
             if persist {
                 self.persist_session();
+            }
+            return;
+        }
+
+        let ext_kind = detect_file_kind(Some(path), "", false);
+        let is_meta_viewer = matches!(
+            ext_kind,
+            FileKind::Image | FileKind::Archive | FileKind::Sqlite
+        );
+
+        // Metadata-backed viewers do not need full raw bytes loaded into memory.
+        if is_meta_viewer {
+            let file_len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let id = self.alloc_id();
+            let mut doc = Document::from_parts(
+                id,
+                Some(path.to_path_buf()),
+                Vec::new(),
+                String::new(),
+                ext_kind,
+                Encoding::Utf8,
+                LineEnding::Lf,
+            );
+            doc.total_file_bytes = file_len;
+            doc.read_only = true;
+            doc.refresh_disk_mtime();
+            self.tabs.push(TabState::new(doc));
+            self.active_index = self.tabs.len() - 1;
+            self.reset_per_tab_viewer_state();
+            self.record_recent(path.to_path_buf());
+            if self.sidebar_open {
+                self.refresh_sidebar_files();
+            }
+            self.clear_status();
+            if persist {
+                self.persist_session();
+            }
+            return;
+        }
+
+        // Stream large files (> 16 MB) by reading only the first text window.
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.len() > LARGE_FILE_STREAM_THRESHOLD
+        {
+            match read_text_window(path, 0, STREAM_TEXT_WINDOW_BYTES) {
+                Ok((window_text, _offset, total_len)) => {
+                    let id = self.alloc_id();
+                    let encoding = detect_encoding(window_text.as_bytes());
+                    let line_ending = LineEnding::detect(&window_text);
+                    let kind = detect_file_kind(Some(path), &window_text, false);
+                    let mut doc = Document::from_streaming(
+                        id,
+                        path.to_path_buf(),
+                        total_len,
+                        window_text,
+                        kind,
+                        encoding,
+                        line_ending,
+                    );
+                    doc.refresh_disk_mtime();
+                    self.tabs.push(TabState::new(doc));
+                    self.active_index = self.tabs.len() - 1;
+                    self.reset_per_tab_viewer_state();
+                    self.record_recent(path.to_path_buf());
+                    if self.sidebar_open {
+                        self.refresh_sidebar_files();
+                    }
+                    self.set_status("Opened in streaming mode");
+                    if persist {
+                        self.persist_session();
+                    }
+                }
+                Err(e) => {
+                    self.set_status(format!("Failed to stream {}: {}", path.display(), e));
+                }
             }
             return;
         }
@@ -560,10 +803,11 @@ impl FilepadApp {
                 tab.scroll_offset_lines = scroll_offset_lines;
                 self.tabs.push(tab);
                 self.active_index = self.tabs.len() - 1;
-                self.table_page = 0;
-                self.log_page = 0;
-                self.hex_selected_offset = 0;
+                self.reset_per_tab_viewer_state();
                 self.record_recent(path.to_path_buf());
+                if self.sidebar_open {
+                    self.refresh_sidebar_files();
+                }
                 self.clear_status();
                 if persist {
                     self.persist_session();
@@ -576,6 +820,11 @@ impl FilepadApp {
     }
 
     pub fn save_tab(&mut self, idx: usize, save_as: bool, cx: &mut Context<Self>) -> bool {
+        if self.tabs.get(idx).is_some_and(|t| t.document.is_streaming) {
+            self.set_status("Cannot save a read-only streaming window");
+            cx.notify();
+            return false;
+        }
         let existing_path = self.tabs.get(idx).and_then(|t| t.document.path.clone());
         let target_path = if save_as || existing_path.is_none() {
             let mut dialog = rfd::FileDialog::new();
@@ -732,6 +981,27 @@ impl FilepadApp {
         }
     }
 
+    fn commit_csv_cell_edit(&mut self, cx: &mut Context<Self>) {
+        let Some((row_idx, col_idx)) = self.csv_editing_cell.take() else {
+            return;
+        };
+        let new_val = std::mem::take(&mut self.csv_edit_text);
+        self.csv_edit_cursor = 0;
+        let delim_override = self.table_delimiter;
+        if let Some(tab) = self.active_tab_mut() {
+            if tab.document.read_only {
+                return;
+            }
+            let delim = delim_override.unwrap_or_else(|| sniff_delimiter(&tab.document.text));
+            let updated = update_csv_cell(&tab.document.text, delim, row_idx, col_idx, &new_val);
+            tab.document.push_undo_kind(EditKind::Other);
+            tab.document.set_text(updated);
+            self.set_status("Updated CSV cell");
+            self.save_active_recovery();
+            cx.notify();
+        }
+    }
+
     pub fn cut_active_to_clipboard(&mut self, cx: &mut Context<Self>) {
         if let Some(tab) = self.active_tab_mut() {
             if tab.document.read_only {
@@ -740,12 +1010,7 @@ impl FilepadApp {
             if let Some(((sl, sc), (el, ec))) = tab.document.selection_range() {
                 let start = Self::line_col_byte_offset(&tab.document.text, sl, sc);
                 let end = Self::line_col_byte_offset(&tab.document.text, el, ec);
-                let slice = tab
-                    .document
-                    .text
-                    .get(start..end)
-                    .unwrap_or("")
-                    .to_string();
+                let slice = tab.document.text.get(start..end).unwrap_or("").to_string();
                 cx.write_to_clipboard(ClipboardItem::new_string(slice));
                 tab.document.push_undo_kind(EditKind::Other);
                 Self::delete_active_selection_if_any(&mut tab.document);
@@ -831,10 +1096,14 @@ impl FilepadApp {
                 let lines = split_lines_cr_aware(&tab.document.text);
                 let line_idx = tab.document.cursor_line.min(lines.len().saturating_sub(1));
                 let line_text = lines.get(line_idx).copied().unwrap_or("").to_string();
-                let insert_pos =
-                    Self::line_col_byte_offset(&tab.document.text, line_idx, line_text.chars().count());
+                let insert_pos = Self::line_col_byte_offset(
+                    &tab.document.text,
+                    line_idx,
+                    line_text.chars().count(),
+                );
                 let payload = format!("{eol}{line_text}");
-                tab.document.record_insert(insert_pos, &payload, EditKind::Other);
+                tab.document
+                    .record_insert(insert_pos, &payload, EditKind::Other);
                 tab.document.insert_str_at(insert_pos, &payload);
                 tab.document.cursor_line = line_idx + 1;
                 self.save_active_recovery();
@@ -899,12 +1168,12 @@ impl FilepadApp {
                 .into_iter()
                 .map(|s| s.to_string())
                 .collect();
-            let (start_line, end_line) = if let Some(((sl, _), (el, _))) = tab.document.selection_range()
-            {
-                (sl, el)
-            } else {
-                (tab.document.cursor_line, tab.document.cursor_line)
-            };
+            let (start_line, end_line) =
+                if let Some(((sl, _), (el, _))) = tab.document.selection_range() {
+                    (sl, el)
+                } else {
+                    (tab.document.cursor_line, tab.document.cursor_line)
+                };
             let start_line = start_line.min(lines.len().saturating_sub(1));
             let end_line = end_line.min(lines.len().saturating_sub(1));
             let all_commented = (start_line..=end_line).all(|i| {
@@ -1090,7 +1359,7 @@ impl FilepadApp {
             .clone()
             .filter(|s| !s.trim().is_empty())
         else {
-            self.set_status("Set external_diff_tool in settings.json to compare files");
+            self.set_status("Set external_diff_tool in Settings to compare files");
             cx.notify();
             return;
         };
@@ -1126,6 +1395,66 @@ impl FilepadApp {
         if let Err(e) = res {
             self.set_status(format!("Failed to open link: {e}"));
             cx.notify();
+        }
+    }
+
+    fn reveal_in_file_manager(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let res = if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+                .args(["-R"])
+                .arg(path)
+                .spawn()
+        } else if cfg!(target_os = "windows") {
+            std::process::Command::new("explorer")
+                .arg(format!("/select,{}", path.display()))
+                .spawn()
+        } else {
+            let parent = path.parent().unwrap_or(path);
+            std::process::Command::new("xdg-open").arg(parent).spawn()
+        };
+        if let Err(e) = res {
+            self.set_status(format!("Failed to reveal file: {e}"));
+            cx.notify();
+        }
+    }
+
+    fn open_archive_entry(&mut self, entry_name: &str, cx: &mut Context<Self>) {
+        let Some(archive_path) = self.active_tab().and_then(|t| t.document.path.clone()) else {
+            return;
+        };
+        match read_zip_entry_text(&archive_path, entry_name, 512 * 1024) {
+            Ok(text) => {
+                let id = self.alloc_id();
+                let entry_path = Path::new(entry_name);
+                let kind = detect_file_kind(Some(entry_path), &text, false);
+                let encoding = Encoding::Utf8;
+                let line_ending = LineEnding::detect(&text);
+                let mut doc = Document::from_parts(
+                    id,
+                    None,
+                    text.as_bytes().to_vec(),
+                    text,
+                    kind,
+                    encoding,
+                    line_ending,
+                );
+                doc.title = entry_path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(entry_name)
+                    .to_string();
+                doc.read_only = true;
+                doc.view_mode = doc.kind.default_view_mode();
+                self.tabs.push(TabState::new(doc));
+                self.active_index = self.tabs.len() - 1;
+                self.reset_per_tab_viewer_state();
+                self.set_status(format!("Opened {entry_name}"));
+                cx.notify();
+            }
+            Err(e) => {
+                self.set_status(format!("Failed to read {entry_name}: {e}"));
+                cx.notify();
+            }
         }
     }
 
@@ -1175,7 +1504,9 @@ impl FilepadApp {
                 FileKind::Xml => FileKind::Log,
                 FileKind::Log => FileKind::Diff,
                 FileKind::Diff | FileKind::Code(_) => FileKind::PlainText,
-                FileKind::Binary => FileKind::Binary,
+                FileKind::Binary | FileKind::Image | FileKind::Archive | FileKind::Sqlite => {
+                    return;
+                }
             };
             let label = next.label();
             tab.document.kind = next;
@@ -1203,6 +1534,33 @@ impl FilepadApp {
         self.theme = Theme::for_kind(next);
         self.set_status(format!("Switched to {} theme", next.label()));
         self.persist_session();
+        cx.notify();
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        self.settings.sidebar_open = self.sidebar_open;
+        self.persist_settings();
+        if self.sidebar_open {
+            self.refresh_sidebar_files();
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_quick_open(&mut self, cx: &mut Context<Self>) {
+        self.quick_open_open = !self.quick_open_open;
+        if self.quick_open_open {
+            self.quick_open_query.clear();
+            self.quick_open_cursor = 0;
+            self.quick_open_selected = 0;
+            self.palette_open = false;
+            self.find_open = false;
+            self.goto_line_open = false;
+            self.find_in_files_open = false;
+            self.settings_open = false;
+            self.context_menu = None;
+            self.refresh_sidebar_files();
+        }
         cx.notify();
     }
 
@@ -1249,9 +1607,11 @@ impl FilepadApp {
         self.find_open = !self.find_open;
         if self.find_open {
             self.palette_open = false;
+            self.quick_open_open = false;
             self.goto_line_open = false;
             self.find_in_files_open = false;
             self.settings_open = false;
+            self.context_menu = None;
             self.active_input_is_replace = false;
             self.sync_find_cursor();
         }
@@ -1263,9 +1623,11 @@ impl FilepadApp {
         self.replace_open = true;
         self.active_input_is_replace = false;
         self.palette_open = false;
+        self.quick_open_open = false;
         self.goto_line_open = false;
         self.find_in_files_open = false;
         self.settings_open = false;
+        self.context_menu = None;
         self.sync_find_cursor();
         cx.notify();
     }
@@ -1274,8 +1636,10 @@ impl FilepadApp {
         self.find_in_files_open = true;
         self.find_open = false;
         self.palette_open = false;
+        self.quick_open_open = false;
         self.goto_line_open = false;
         self.settings_open = false;
+        self.context_menu = None;
         let root = self
             .active_tab()
             .and_then(|t| t.document.path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())))
@@ -1314,9 +1678,11 @@ impl FilepadApp {
             self.palette_cursor = 0;
             self.palette_selected = 0;
             self.find_open = false;
+            self.quick_open_open = false;
             self.goto_line_open = false;
             self.find_in_files_open = false;
             self.settings_open = false;
+            self.context_menu = None;
         }
         cx.notify();
     }
@@ -1327,22 +1693,80 @@ impl FilepadApp {
             self.goto_line_query.clear();
             self.goto_line_cursor = 0;
             self.palette_open = false;
+            self.quick_open_open = false;
             self.find_open = false;
             self.find_in_files_open = false;
             self.settings_open = false;
+            self.context_menu = None;
         }
         cx.notify();
     }
 
     pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = !self.settings_open;
+        self.editing_diff_tool = false;
         if self.settings_open {
             self.palette_open = false;
+            self.quick_open_open = false;
             self.find_open = false;
             self.goto_line_open = false;
             self.find_in_files_open = false;
+            self.context_menu = None;
         }
         cx.notify();
+    }
+
+    fn execute_context_menu_action(&mut self, target: ContextMenuTarget, id: &'static str, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        match target {
+            ContextMenuTarget::Editor => match id {
+                "cut" => self.cut_active_to_clipboard(cx),
+                "copy" => self.copy_active_to_clipboard(cx),
+                "paste" => {
+                    if let Some(item) = cx.read_from_clipboard()
+                        && let Some(text) = item.text()
+                    {
+                        self.insert_text_at_cursor_kind(&text, EditKind::Other, cx);
+                    }
+                }
+                "select_all" => self.select_all(cx),
+                "duplicate" => self.duplicate_line_or_selection(cx),
+                "comment" => self.toggle_line_comment(cx),
+                "format" => self.format_active_document(cx),
+                "copy_path" => {
+                    if let Some(path) = self.active_tab().and_then(|t| t.document.path.clone()) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                        self.set_status("Copied file path");
+                        cx.notify();
+                    }
+                }
+                "reveal" => {
+                    if let Some(path) = self.active_tab().and_then(|t| t.document.path.clone()) {
+                        self.reveal_in_file_manager(&path, cx);
+                    }
+                }
+                "diff" => self.compare_external_diff(cx),
+                _ => cx.notify(),
+            },
+            ContextMenuTarget::Tab(idx) => match id {
+                "close" => self.request_close_tab(idx, cx),
+                "close_others" => self.close_other_tabs(idx, cx),
+                "close_right" => self.close_tabs_to_right(idx, cx),
+                "copy_path" => {
+                    if let Some(path) = self.tabs.get(idx).and_then(|t| t.document.path.clone()) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                        self.set_status("Copied file path");
+                        cx.notify();
+                    }
+                }
+                "reveal" => {
+                    if let Some(path) = self.tabs.get(idx).and_then(|t| t.document.path.clone()) {
+                        self.reveal_in_file_manager(&path, cx);
+                    }
+                }
+                _ => cx.notify(),
+            },
+        }
     }
 
     pub fn jump_to_line_col(&mut self, line_1based: usize, col_1based: usize, cx: &mut Context<Self>) {
@@ -1401,6 +1825,10 @@ impl FilepadApp {
         match cmd {
             PaletteCommand::NewTab => self.new_tab(cx),
             PaletteCommand::OpenFile => self.open_dialog(cx),
+            PaletteCommand::QuickOpen => self.toggle_quick_open(cx),
+            PaletteCommand::ToggleSidebar => self.toggle_sidebar(cx),
+            PaletteCommand::StreamPrevChunk => self.stream_step(-1, cx),
+            PaletteCommand::StreamNextChunk => self.stream_step(1, cx),
             PaletteCommand::SaveFile => self.save_active(false, cx),
             PaletteCommand::SaveAs => self.save_active(true, cx),
             PaletteCommand::CloseTab => self.request_close_tab(self.active_index, cx),
@@ -1696,6 +2124,12 @@ impl FilepadApp {
         let shift = ev.keystroke.modifiers.shift;
         let alt = ev.keystroke.modifiers.alt;
 
+        if self.context_menu.is_some() && key == "escape" {
+            self.context_menu = None;
+            cx.notify();
+            return;
+        }
+
         if self.pending_close_tab.is_some() {
             if key == "escape" {
                 self.pending_close_tab = None;
@@ -1705,9 +2139,65 @@ impl FilepadApp {
         }
 
         if self.settings_open {
+            if self.editing_diff_tool {
+                match key {
+                    "escape" => {
+                        self.editing_diff_tool = false;
+                        cx.notify();
+                    }
+                    "enter" => {
+                        let trimmed = self.diff_tool_draft.trim().to_string();
+                        self.settings.external_diff_tool =
+                            if trimmed.is_empty() { None } else { Some(trimmed) };
+                        self.editing_diff_tool = false;
+                        self.persist_settings();
+                        cx.notify();
+                    }
+                    _ => {
+                        if Self::handle_input_key(
+                            &mut self.diff_tool_draft,
+                            &mut self.diff_tool_cursor,
+                            key,
+                            ev.keystroke.key_char.as_deref(),
+                            ctrl,
+                            cx,
+                        ) {
+                            cx.notify();
+                        }
+                    }
+                }
+                return;
+            }
             if key == "escape" {
                 self.settings_open = false;
                 cx.notify();
+            }
+            return;
+        }
+
+        if self.csv_editing_cell.is_some() {
+            match key {
+                "escape" => {
+                    self.csv_editing_cell = None;
+                    self.csv_edit_text.clear();
+                    self.csv_edit_cursor = 0;
+                    cx.notify();
+                }
+                "enter" => {
+                    self.commit_csv_cell_edit(cx);
+                }
+                _ => {
+                    if Self::handle_input_key(
+                        &mut self.csv_edit_text,
+                        &mut self.csv_edit_cursor,
+                        key,
+                        ev.keystroke.key_char.as_deref(),
+                        ctrl,
+                        cx,
+                    ) {
+                        cx.notify();
+                    }
+                }
             }
             return;
         }
@@ -1738,6 +2228,18 @@ impl FilepadApp {
                 }
                 "o" => {
                     self.open_dialog(cx);
+                    return;
+                }
+                "b" => {
+                    self.toggle_sidebar(cx);
+                    return;
+                }
+                "p" if shift => {
+                    self.toggle_palette(cx);
+                    return;
+                }
+                "p" => {
+                    self.toggle_quick_open(cx);
                     return;
                 }
                 "s" => {
@@ -1785,10 +2287,6 @@ impl FilepadApp {
                     self.set_view_mode(ViewMode::Hex, cx);
                     return;
                 }
-                "p" if shift => {
-                    self.toggle_palette(cx);
-                    return;
-                }
                 "t" if shift => {
                     self.toggle_theme(cx);
                     return;
@@ -1807,6 +2305,66 @@ impl FilepadApp {
                 }
                 _ => {}
             }
+        }
+
+        // Input-scoped handling: Quick Open
+        if self.quick_open_open {
+            let candidates = self.quick_open_candidates();
+            let filtered = filter_quick_open_files(
+                &candidates,
+                self.sidebar_root.as_deref(),
+                &self.quick_open_query,
+            );
+            match key {
+                "escape" => {
+                    self.quick_open_open = false;
+                    cx.notify();
+                }
+                "up" => {
+                    if !filtered.is_empty() {
+                        self.quick_open_selected = if self.quick_open_selected == 0 {
+                            filtered.len() - 1
+                        } else {
+                            self.quick_open_selected - 1
+                        };
+                    }
+                    cx.notify();
+                }
+                "down" => {
+                    if !filtered.is_empty() {
+                        self.quick_open_selected = (self.quick_open_selected + 1) % filtered.len();
+                    }
+                    cx.notify();
+                }
+                "enter" => {
+                    if let Some(path) = filtered
+                        .get(self.quick_open_selected)
+                        .or_else(|| filtered.first())
+                        .cloned()
+                    {
+                        self.quick_open_open = false;
+                        self.open_path_inner(&path, true);
+                        cx.notify();
+                    }
+                }
+                _ => {
+                    let prev = self.quick_open_query.clone();
+                    if Self::handle_input_key(
+                        &mut self.quick_open_query,
+                        &mut self.quick_open_cursor,
+                        key,
+                        ev.keystroke.key_char.as_deref(),
+                        ctrl,
+                        cx,
+                    ) {
+                        if self.quick_open_query != prev {
+                            self.quick_open_selected = 0;
+                        }
+                        cx.notify();
+                    }
+                }
+            }
+            return;
         }
 
         // Input-scoped handling: Command Palette
@@ -2369,6 +2927,7 @@ impl FilepadApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.context_menu = None;
         self.focus_handle.focus(window, cx);
         if let Some(tab) = self.active_tab_mut() {
             let lines = split_lines_cr_aware(&tab.document.text);
@@ -2783,9 +3342,22 @@ impl Render for FilepadApp {
         let is_focused = self.focus_handle.is_focused(window);
         let size_warning = active_doc.and_then(|d| d.file_size_warning.clone());
 
+        // For streaming files in Hex mode, read ONLY the current 1 KB page from disk.
+        let streaming_hex_buf: Option<Vec<u8>> = active_doc.and_then(|doc| {
+            if doc.is_streaming && doc.view_mode == ViewMode::Hex {
+                let path = doc.path.as_ref()?;
+                let page_bytes = DEFAULT_BYTES_PER_ROW * DEFAULT_ROWS_PER_PAGE;
+                let offset = (doc.hex_page as u64).saturating_mul(page_bytes as u64);
+                read_file_range(path, offset, page_bytes).ok()
+            } else {
+                None
+            }
+        });
+
         let entity_sel = cx.entity().clone();
         let entity_cls = cx.entity().clone();
         let entity_new = cx.entity().clone();
+        let entity_tctx = cx.entity().clone();
         let tab_bar = render_tab_bar(
             TabBarProps {
                 tabs: &self.tabs,
@@ -2801,6 +3373,12 @@ impl Render for FilepadApp {
             move |_ev, _window, cx| {
                 entity_new.update(cx, |this, cx| this.new_tab(cx));
             },
+            move |idx, x, y, _window, cx| {
+                entity_tctx.update(cx, |this, cx| {
+                    this.context_menu = Some((x, y, ContextMenuTarget::Tab(idx)));
+                    cx.notify();
+                });
+            },
         );
 
         let e_open = cx.entity().clone();
@@ -2810,10 +3388,14 @@ impl Render for FilepadApp {
         let e_fmt = cx.entity().clone();
         let e_copy = cx.entity().clone();
         let e_wrap = cx.entity().clone();
+        let e_side = cx.entity().clone();
+        let e_sprev = cx.entity().clone();
+        let e_snext = cx.entity().clone();
         let e_mode = cx.entity().clone();
         let toolbar = render_toolbar(
             active_doc,
             self.word_wrap,
+            self.sidebar_open,
             &theme,
             ToolbarCallbacks {
                 on_open: Box::new(move |_ev, _w, cx| {
@@ -2836,6 +3418,15 @@ impl Render for FilepadApp {
                 }),
                 on_toggle_wrap: Box::new(move |_ev, _w, cx| {
                     e_wrap.update(cx, |this, cx| this.toggle_word_wrap(cx));
+                }),
+                on_toggle_sidebar: Box::new(move |_ev, _w, cx| {
+                    e_side.update(cx, |this, cx| this.toggle_sidebar(cx));
+                }),
+                on_stream_prev: Box::new(move |_ev, _w, cx| {
+                    e_sprev.update(cx, |this, cx| this.stream_step(-1, cx));
+                }),
+                on_stream_next: Box::new(move |_ev, _w, cx| {
+                    e_snext.update(cx, |this, cx| this.stream_step(1, cx));
                 }),
                 on_mode: Box::new(move |mode, _w, cx| {
                     e_mode.update(cx, |this, cx| this.set_view_mode(mode, cx));
@@ -2966,18 +3557,24 @@ impl Render for FilepadApp {
             let e_tpg = cx.entity().clone();
             let e_tcj = cx.entity().clone();
             let e_tcm = cx.entity().clone();
+            let e_tedit = cx.entity().clone();
             let e_hp = cx.entity().clone();
             let e_hn = cx.entity().clone();
             let e_hsel = cx.entity().clone();
             let e_lf = cx.entity().clone();
             let e_lpg = cx.entity().clone();
             let e_lfol = cx.entity().clone();
+            let e_iz = cx.entity().clone();
+            let e_arc = cx.entity().clone();
+            let e_sqlt = cx.entity().clone();
+            let e_sqlp = cx.entity().clone();
             let e_url = cx.entity().clone();
             let e_sr = cx.entity().clone();
             let e_md = cx.entity().clone();
             let e_mm = cx.entity().clone();
             let e_mu = cx.entity().clone();
             let e_sw = cx.entity().clone();
+            let e_ectx = cx.entity().clone();
             render_document_view_ex(
                 doc,
                 &self.view_cache,
@@ -2992,10 +3589,16 @@ impl Render for FilepadApp {
                     table_sort: self.table_sort,
                     table_delimiter: self.table_delimiter,
                     table_page: self.table_page,
+                    table_editing_cell: self.csv_editing_cell,
+                    table_editing_text: &self.csv_edit_text,
                     log_query: &self.log_query,
                     log_page: self.log_page,
                     log_follow: self.log_follow,
                     hex_selected_offset: self.hex_selected_offset,
+                    hex_stream_bytes: streaming_hex_buf.as_deref(),
+                    image_zoom: self.image_zoom,
+                    sqlite_table: self.sqlite_table.as_deref(),
+                    sqlite_page: self.sqlite_page,
                     editor_word_wrap: self.word_wrap,
                     editor_font_size: self.font_size,
                     editor_tab_size: self.settings.tab_size,
@@ -3054,36 +3657,49 @@ impl Render for FilepadApp {
                     on_table_copy_markdown: Box::new(move |_ev, _w, cx| {
                         e_tcm.update(cx, |this, cx| this.copy_table_as_markdown(cx));
                     }),
-                    on_hex_prev: Box::new(move |_ev, w, cx| {
+                    on_table_edit_cell: Box::new(move |row, col, val, _w, cx| {
+                        e_tedit.update(cx, |this, cx| {
+                            if let Some(tab) = this.active_tab()
+                                && tab.document.read_only
+                            {
+                                return;
+                            }
+                            this.csv_editing_cell = Some((row, col));
+                            this.csv_edit_cursor = val.chars().count();
+                            this.csv_edit_text = val;
+                            cx.notify();
+                        });
+                    }),
+                    on_hex_prev: Box::new(move |_ev, _w, cx| {
                         e_hp.update(cx, |this, cx| {
-                            this.focus_handle.focus(w, cx);
                             if let Some(tab) = this.active_tab_mut() {
                                 tab.document.hex_page = tab.document.hex_page.saturating_sub(1);
                                 cx.notify();
                             }
                         });
                     }),
-                    on_hex_next: Box::new(move |_ev, w, cx| {
+                    on_hex_next: Box::new(move |_ev, _w, cx| {
                         e_hn.update(cx, |this, cx| {
-                            this.focus_handle.focus(w, cx);
                             if let Some(tab) = this.active_tab_mut() {
-                                let byte_len = if tab.document.kind.is_binary() {
-                                    tab.document.raw_bytes.len()
+                                let byte_len = if tab.document.is_streaming {
+                                    tab.document.total_file_bytes
+                                } else if tab.document.kind.is_binary() {
+                                    tab.document.raw_bytes.len() as u64
                                 } else {
-                                    tab.document.text.len()
+                                    tab.document.text.len() as u64
                                 };
-                                let page_bytes = DEFAULT_BYTES_PER_ROW * DEFAULT_ROWS_PER_PAGE;
+                                let page_bytes =
+                                    (DEFAULT_BYTES_PER_ROW * DEFAULT_ROWS_PER_PAGE) as u64;
                                 let total_pages = byte_len.div_ceil(page_bytes).max(1);
-                                let max_page = total_pages.saturating_sub(1);
+                                let max_page = total_pages.saturating_sub(1) as usize;
                                 tab.document.hex_page =
                                     tab.document.hex_page.saturating_add(1).min(max_page);
                                 cx.notify();
                             }
                         });
                     }),
-                    on_hex_select_offset: Box::new(move |offset, w, cx| {
+                    on_hex_select_offset: Box::new(move |offset, _w, cx| {
                         e_hsel.update(cx, |this, cx| {
-                            this.focus_handle.focus(w, cx);
                             this.hex_selected_offset = offset;
                             cx.notify();
                         });
@@ -3106,6 +3722,28 @@ impl Render for FilepadApp {
                     }),
                     on_log_toggle_follow: Box::new(move |_ev, _w, cx| {
                         e_lfol.update(cx, |this, cx| this.toggle_log_follow(cx));
+                    }),
+                    on_image_zoom: Box::new(move |zoom, _w, cx| {
+                        e_iz.update(cx, |this, cx| {
+                            this.image_zoom = zoom;
+                            cx.notify();
+                        });
+                    }),
+                    on_archive_open_entry: Box::new(move |entry, _w, cx| {
+                        e_arc.update(cx, |this, cx| this.open_archive_entry(&entry, cx));
+                    }),
+                    on_sqlite_select_table: Box::new(move |table, _w, cx| {
+                        e_sqlt.update(cx, |this, cx| {
+                            this.sqlite_table = Some(table);
+                            this.sqlite_page = 0;
+                            cx.notify();
+                        });
+                    }),
+                    on_sqlite_page: Box::new(move |page, _w, cx| {
+                        e_sqlp.update(cx, |this, cx| {
+                            this.sqlite_page = page;
+                            cx.notify();
+                        });
                     }),
                     on_open_url: Box::new(move |url, _w, cx| {
                         e_url.update(cx, |this, cx| this.open_external_url(&url, cx));
@@ -3137,6 +3775,12 @@ impl Render for FilepadApp {
                                 this.scroll_editor_by(delta, cx);
                             });
                         }),
+                        on_context_menu: Some(Rc::new(move |x, y, _w, cx| {
+                            e_ectx.update(cx, |this, cx| {
+                                this.context_menu = Some((x, y, ContextMenuTarget::Editor));
+                                cx.notify();
+                            });
+                        })),
                     },
                 },
             )
@@ -3161,6 +3805,29 @@ impl Render for FilepadApp {
                     });
                 },
             )
+        };
+
+        let sidebar_el = if self.sidebar_open {
+            let active_path = active_doc.and_then(|d| d.path.as_deref());
+            let e_sopen = cx.entity().clone();
+            let e_scls = cx.entity().clone();
+            Some(render_sidebar(
+                self.sidebar_root.as_deref(),
+                &self.sidebar_files,
+                active_path,
+                &theme,
+                move |path, _w, cx| {
+                    e_sopen.update(cx, |this, cx| {
+                        this.open_path_inner(&path, true);
+                        cx.notify();
+                    });
+                },
+                move |_ev, _w, cx| {
+                    e_scls.update(cx, |this, cx| this.toggle_sidebar(cx));
+                },
+            ))
+        } else {
+            None
         };
 
         let selection_chars = active_doc
@@ -3224,6 +3891,34 @@ impl Render for FilepadApp {
             None
         };
 
+        let quick_open_overlay = if self.quick_open_open {
+            let candidates = self.quick_open_candidates();
+            let e_qsel = cx.entity().clone();
+            let e_qcls = cx.entity().clone();
+            Some(render_quick_open(
+                &self.quick_open_query,
+                &candidates,
+                self.sidebar_root.as_deref(),
+                self.quick_open_selected,
+                &theme,
+                move |path, _w, cx| {
+                    e_qsel.update(cx, |this, cx| {
+                        this.quick_open_open = false;
+                        this.open_path_inner(&path, true);
+                        cx.notify();
+                    });
+                },
+                move |_ev, _w, cx| {
+                    e_qcls.update(cx, |this, cx| {
+                        this.quick_open_open = false;
+                        cx.notify();
+                    });
+                },
+            ))
+        } else {
+            None
+        };
+
         let goto_overlay = if self.goto_line_open {
             let line_count = active_doc
                 .map(|d| split_lines_cr_aware(&d.text).len().max(1))
@@ -3246,9 +3941,13 @@ impl Render for FilepadApp {
             let e_sp = cx.entity().clone();
             let e_ww = cx.entity().clone();
             let e_fl = cx.entity().clone();
+            let e_ed = cx.entity().clone();
+            let e_clr = cx.entity().clone();
             let e_cl = cx.entity().clone();
             Some(render_settings_modal(
                 &self.settings,
+                self.editing_diff_tool,
+                &self.diff_tool_draft,
                 &theme,
                 SettingsModalCallbacks {
                     on_font_dec: Box::new(move |_ev, _w, cx| {
@@ -3282,9 +3981,40 @@ impl Render for FilepadApp {
                             cx.notify();
                         });
                     }),
+                    on_edit_diff_tool: Box::new(move |_ev, _w, cx| {
+                        e_ed.update(cx, |this, cx| {
+                            if this.editing_diff_tool {
+                                let trimmed = this.diff_tool_draft.trim().to_string();
+                                this.settings.external_diff_tool =
+                                    if trimmed.is_empty() { None } else { Some(trimmed) };
+                                this.editing_diff_tool = false;
+                                this.persist_settings();
+                            } else {
+                                this.diff_tool_draft = this
+                                    .settings
+                                    .external_diff_tool
+                                    .clone()
+                                    .unwrap_or_default();
+                                this.diff_tool_cursor = this.diff_tool_draft.chars().count();
+                                this.editing_diff_tool = true;
+                            }
+                            cx.notify();
+                        });
+                    }),
+                    on_clear_diff_tool: Box::new(move |_ev, _w, cx| {
+                        e_clr.update(cx, |this, cx| {
+                            this.settings.external_diff_tool = None;
+                            this.diff_tool_draft.clear();
+                            this.diff_tool_cursor = 0;
+                            this.editing_diff_tool = false;
+                            this.persist_settings();
+                            cx.notify();
+                        });
+                    }),
                     on_close: Box::new(move |_ev, _w, cx| {
                         e_cl.update(cx, |this, cx| {
                             this.settings_open = false;
+                            this.editing_diff_tool = false;
                             cx.notify();
                         });
                     }),
@@ -3293,6 +4023,56 @@ impl Render for FilepadApp {
         } else {
             None
         };
+
+        let ctx_overlay = self.context_menu.map(|(x, y, target)| {
+            let has_path = match target {
+                ContextMenuTarget::Editor => {
+                    self.active_tab().is_some_and(|t| t.document.path.is_some())
+                }
+                ContextMenuTarget::Tab(i) => {
+                    self.tabs.get(i).is_some_and(|t| t.document.path.is_some())
+                }
+            };
+            let writable = self.active_tab().is_some_and(|t| !t.document.read_only);
+            let items: Vec<ContextMenuItem> = match target {
+                ContextMenuTarget::Editor => vec![
+                    ContextMenuItem { id: "cut", label: "Cut", shortcut: "Ctrl+X", enabled: writable },
+                    ContextMenuItem { id: "copy", label: "Copy", shortcut: "Ctrl+C", enabled: true },
+                    ContextMenuItem { id: "paste", label: "Paste", shortcut: "Ctrl+V", enabled: writable },
+                    ContextMenuItem { id: "select_all", label: "Select All", shortcut: "Ctrl+A", enabled: true },
+                    ContextMenuItem { id: "duplicate", label: "Duplicate Line", shortcut: "Ctrl+Shift+D", enabled: writable },
+                    ContextMenuItem { id: "comment", label: "Toggle Comment", shortcut: "Ctrl+/", enabled: writable },
+                    ContextMenuItem { id: "format", label: "Format Document", shortcut: "", enabled: writable },
+                    ContextMenuItem { id: "copy_path", label: "Copy Path", shortcut: "", enabled: has_path },
+                    ContextMenuItem { id: "reveal", label: "Reveal in File Manager", shortcut: "", enabled: has_path },
+                    ContextMenuItem { id: "diff", label: "Compare External Diff", shortcut: "", enabled: has_path },
+                ],
+                ContextMenuTarget::Tab(i) => vec![
+                    ContextMenuItem { id: "close", label: "Close", shortcut: "Ctrl+W", enabled: true },
+                    ContextMenuItem { id: "close_others", label: "Close Others", shortcut: "", enabled: self.tabs.len() > 1 },
+                    ContextMenuItem { id: "close_right", label: "Close Tabs to the Right", shortcut: "", enabled: i + 1 < self.tabs.len() },
+                    ContextMenuItem { id: "copy_path", label: "Copy Path", shortcut: "", enabled: has_path },
+                    ContextMenuItem { id: "reveal", label: "Reveal in File Manager", shortcut: "", enabled: has_path },
+                ],
+            };
+            let e_csel = cx.entity().clone();
+            let e_ccls = cx.entity().clone();
+            render_context_menu(
+                x,
+                y,
+                &items,
+                &theme,
+                move |id, _w, cx| {
+                    e_csel.update(cx, |this, cx| this.execute_context_menu_action(target, id, cx));
+                },
+                move |_ev, _w, cx| {
+                    e_ccls.update(cx, |this, cx| {
+                        this.context_menu = None;
+                        cx.notify();
+                    });
+                },
+            )
+        });
 
         let close_modal = self.pending_close_tab.and_then(|idx| {
             let doc_title = self.tabs.get(idx)?.document.display_name().to_string();
@@ -3322,6 +4102,12 @@ impl Render for FilepadApp {
                 },
             ))
         });
+
+        let mut body = div().flex_1().w_full().overflow_hidden().flex().flex_row();
+        if let Some(sb) = sidebar_el {
+            body = body.child(sb);
+        }
+        body = body.child(div().flex_1().h_full().overflow_hidden().child(content));
 
         let mut root = div()
             .id("filepad-root")
@@ -3362,11 +4148,13 @@ impl Render for FilepadApp {
             root = root.child(fb);
         }
 
-        root = root
-            .child(div().flex_1().w_full().overflow_hidden().child(content))
-            .child(status_bar);
+        root = root.child(body).child(status_bar);
 
         if let Some(overlay) = palette_overlay {
+            root = root.child(overlay);
+        }
+
+        if let Some(overlay) = quick_open_overlay {
             root = root.child(overlay);
         }
 
@@ -3379,6 +4167,10 @@ impl Render for FilepadApp {
         }
 
         if let Some(overlay) = settings_overlay {
+            root = root.child(overlay);
+        }
+
+        if let Some(overlay) = ctx_overlay {
             root = root.child(overlay);
         }
 

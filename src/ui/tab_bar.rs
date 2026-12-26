@@ -11,16 +11,18 @@ pub struct TabBarProps<'a> {
     pub theme: &'a Theme,
 }
 
-pub fn render_tab_bar<FSelect, FClose, FNew>(
+pub fn render_tab_bar<FSelect, FClose, FNew, FCtx>(
     props: TabBarProps<'_>,
     on_select: FSelect,
     on_close: FClose,
     on_new: FNew,
+    on_context_menu: FCtx,
 ) -> AnyElement
 where
     FSelect: Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
     FClose: Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
     FNew: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    FCtx: Fn(usize, f32, f32, &mut gpui::Window, &mut gpui::App) + 'static + Clone,
 {
     let theme = props.theme;
 
@@ -58,6 +60,7 @@ where
         let on_select_tab = on_select.clone();
         let on_close_tab = on_close.clone();
         let on_middle_close = on_close.clone();
+        let on_ctx_tab = on_context_menu.clone();
 
         let tab_el = div()
             .id(SharedString::from(format!("tab-{}", tab.id)))
@@ -84,6 +87,16 @@ where
             .on_mouse_down(MouseButton::Middle, move |_ev, window, cx| {
                 cx.stop_propagation();
                 on_middle_close(idx, window, cx);
+            })
+            .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                cx.stop_propagation();
+                on_ctx_tab(
+                    idx,
+                    f32::from(ev.position.x),
+                    f32::from(ev.position.y),
+                    window,
+                    cx,
+                );
             })
             .child(div().w_full().h(px(2.0)).bg(top_bar_color))
             .child(

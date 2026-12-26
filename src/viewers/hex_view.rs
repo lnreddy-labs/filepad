@@ -30,6 +30,7 @@ pub fn render_hex_view<FPrev, FNext, FOffset>(
     doc: &Document,
     theme: &Theme,
     selected_offset: usize,
+    stream_bytes: Option<&[u8]>,
     on_prev_page: FPrev,
     on_next_page: FNext,
     on_select_offset: FOffset,
@@ -40,22 +41,49 @@ where
     FOffset: Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static,
 {
     let on_select_offset = Rc::new(on_select_offset);
-    let bytes: &[u8] = if doc.kind.is_binary() {
-        &doc.raw_bytes
+    let bytes_per_page = DEFAULT_BYTES_PER_ROW * DEFAULT_ROWS_PER_PAGE;
+
+    let (slice, page_base_offset, total_bytes, current_page, total_pages) = if doc.is_streaming {
+        let total = doc.total_file_bytes as usize;
+        let pages = total.div_ceil(bytes_per_page).max(1);
+        let cur = doc.hex_page.min(pages.saturating_sub(1));
+        let base = cur * bytes_per_page;
+        (stream_bytes.unwrap_or(&[]), base, total, cur, pages)
     } else {
-        doc.text.as_bytes()
+        let full_bytes: &[u8] = if doc.kind.is_binary() {
+            &doc.raw_bytes
+        } else {
+            doc.text.as_bytes()
+        };
+        let pages = full_bytes.len().div_ceil(bytes_per_page).max(1);
+        let cur = doc.hex_page.min(pages.saturating_sub(1));
+        let base = cur * bytes_per_page;
+        (full_bytes, base, full_bytes.len(), cur, pages)
     };
 
-    let page = format_hex_page(bytes, doc.hex_page, DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE);
-    let can_prev = page.page > 0;
-    let can_next = page.page + 1 < page.total_pages;
+    let page = if doc.is_streaming {
+        format_hex_page(slice, 0, DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE)
+    } else {
+        format_hex_page(slice, current_page, DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE)
+    };
 
-    let range_text = if page.total_bytes == 0 || page.rows.is_empty() {
+    let can_prev = current_page > 0;
+    let can_next = current_page + 1 < total_pages;
+
+    let range_text = if total_bytes == 0 || page.rows.is_empty() {
         "0 bytes".to_string()
     } else {
-        let start = page.rows[0].offset;
+        let start = if doc.is_streaming {
+            page_base_offset + page.rows[0].offset
+        } else {
+            page.rows[0].offset
+        };
         let last_row = &page.rows[page.rows.len() - 1];
-        let end = last_row.offset + last_row.hex_bytes.len().saturating_sub(1);
+        let end = (if doc.is_streaming {
+            page_base_offset + last_row.offset
+        } else {
+            last_row.offset
+        }) + last_row.hex_bytes.len().saturating_sub(1);
         format!("0x{start:08X} – 0x{end:08X}")
     };
 
@@ -126,10 +154,10 @@ where
                 .text_xs()
                 .text_color(theme.text_secondary)
                 .child(SharedString::from(format!(
-                    "Hex Inspector  ·  {range_text}  ·  {} bytes  ·  Page {} / {}",
-                    page.total_bytes,
-                    page.page + 1,
-                    page.total_pages
+                    "Hex Inspector{}  ·  {range_text}  ·  {total_bytes} bytes  ·  Page {} / {}",
+                    if doc.is_streaming { " (Streaming)" } else { "" },
+                    current_page + 1,
+                    total_pages
                 ))),
         )
         .child(
@@ -158,9 +186,13 @@ where
             hex_str.push_str(byte_hex);
             hex_str.push(' ');
         }
-        let row_end = row.offset + row.hex_bytes.len();
-        let is_selected = selected_offset >= row.offset && selected_offset < row_end;
-        let click_offset = row.offset;
+        let abs_offset = if doc.is_streaming {
+            page_base_offset + row.offset
+        } else {
+            row.offset
+        };
+        let row_end = abs_offset + row.hex_bytes.len();
+        let is_selected = selected_offset >= abs_offset && selected_offset < row_end;
         let on_off = on_select_offset.clone();
 
         rows = rows.child(
@@ -182,14 +214,14 @@ where
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.hover_bg))
                 .on_click(move |_ev, window, cx| {
-                    on_off(click_offset, window, cx);
+                    on_off(abs_offset, window, cx);
                 })
                 .child(
                     div()
                         .w(px(76.0))
                         .flex_shrink_0()
                         .text_color(theme.text_muted)
-                        .child(SharedString::from(format!("{:08X}", row.offset))),
+                        .child(SharedString::from(format!("{abs_offset:08X}"))),
                 )
                 .child(
                     div()
@@ -206,57 +238,70 @@ where
         );
     }
 
-    let inspector = match inspect_bytes_at(bytes, selected_offset) {
-        Some(info) => div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(14.0))
-            .px(px(12.0))
-            .py(px(8.0))
-            .bg(theme.bg_elevated)
-            .border_t_1()
-            .border_color(theme.border_subtle)
-            .child(inspector_cell(
-                "Offset",
-                format!("0x{:08X} ({})", info.offset, info.offset),
-                theme,
-            ))
-            .child(inspector_cell("u8", info.u8_val.to_string(), theme))
-            .child(inspector_cell("i8", info.i8_val.to_string(), theme))
-            .child(inspector_cell(
-                "u16 LE",
-                info.u16_le.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                theme,
-            ))
-            .child(inspector_cell(
-                "u16 BE",
-                info.u16_be.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                theme,
-            ))
-            .child(inspector_cell(
-                "u32 LE",
-                info.u32_le.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                theme,
-            ))
-            .child(inspector_cell(
-                "u32 BE",
-                info.u32_be.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
-                theme,
-            ))
-            .child(inspector_cell(
-                "f32 LE",
-                info.f32_le
-                    .map(|v| format!("{v:.4}"))
-                    .unwrap_or_else(|| "—".into()),
-                theme,
-            ))
-            .child(inspector_cell(
-                "ASCII",
-                format!("'{}'", info.ascii_char),
-                theme,
-            )),
+    let inspect_rel = if doc.is_streaming {
+        selected_offset.saturating_sub(page_base_offset)
+    } else {
+        selected_offset
+    };
+
+    let inspector = match inspect_bytes_at(slice, inspect_rel) {
+        Some(info) => {
+            let display_offset = if doc.is_streaming {
+                page_base_offset + info.offset
+            } else {
+                info.offset
+            };
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(14.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .bg(theme.bg_elevated)
+                .border_t_1()
+                .border_color(theme.border_subtle)
+                .child(inspector_cell(
+                    "Offset",
+                    format!("0x{display_offset:08X} ({display_offset})"),
+                    theme,
+                ))
+                .child(inspector_cell("u8", info.u8_val.to_string(), theme))
+                .child(inspector_cell("i8", info.i8_val.to_string(), theme))
+                .child(inspector_cell(
+                    "u16 LE",
+                    info.u16_le.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                    theme,
+                ))
+                .child(inspector_cell(
+                    "u16 BE",
+                    info.u16_be.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                    theme,
+                ))
+                .child(inspector_cell(
+                    "u32 LE",
+                    info.u32_le.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                    theme,
+                ))
+                .child(inspector_cell(
+                    "u32 BE",
+                    info.u32_be.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                    theme,
+                ))
+                .child(inspector_cell(
+                    "f32 LE",
+                    info.f32_le
+                        .map(|v| format!("{v:.4}"))
+                        .unwrap_or_else(|| "—".into()),
+                    theme,
+                ))
+                .child(inspector_cell(
+                    "ASCII",
+                    format!("'{}'", info.ascii_char),
+                    theme,
+                ))
+        }
         None => div()
             .px(px(12.0))
             .py(px(8.0))

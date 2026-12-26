@@ -309,6 +309,98 @@ pub fn table_to_markdown(table: &TableData) -> String {
     out
 }
 
+/// Update a single cell in CSV/TSV text (`row_idx = 0` is the first data row after the header).
+/// Quotes the updated field when necessary and preserves line-ending style.
+pub fn update_csv_cell(
+    text: &str,
+    delimiter: char,
+    row_idx: usize,
+    col_idx: usize,
+    new_val: &str,
+) -> String {
+    let bom = if text.starts_with('\u{FEFF}') {
+        "\u{FEFF}"
+    } else {
+        ""
+    };
+    let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let line_ending = if clean.contains("\r\n") { "\r\n" } else { "\n" };
+    let trailing_newline = clean.ends_with('\n') || clean.ends_with('\r');
+
+    let mut headers = Vec::new();
+    let mut has_headers = false;
+    let mut header_len = 0usize;
+    let mut rows = Vec::new();
+    let mut total_rows = 0usize;
+    let mut ragged_rows = 0usize;
+    let mut max_cols = 0usize;
+    let mut truncated = false;
+
+    parse_records_streaming_paged(
+        clean,
+        delimiter,
+        0,
+        usize::MAX,
+        &mut headers,
+        &mut has_headers,
+        &mut header_len,
+        &mut rows,
+        &mut total_rows,
+        &mut ragged_rows,
+        &mut max_cols,
+        &mut truncated,
+    );
+
+    if !has_headers {
+        return text.to_string();
+    }
+
+    if let Some(target_row) = rows.get_mut(row_idx) {
+        if col_idx >= target_row.len() {
+            target_row.resize(col_idx + 1, String::new());
+        }
+        target_row[col_idx] = new_val.to_string();
+    } else {
+        return text.to_string();
+    }
+
+    let mut out = String::with_capacity(text.len() + new_val.len());
+    out.push_str(bom);
+    push_csv_record(&mut out, &headers, delimiter);
+    for row in &rows {
+        out.push_str(line_ending);
+        push_csv_record(&mut out, row, delimiter);
+    }
+    if trailing_newline {
+        out.push_str(line_ending);
+    }
+    out
+}
+
+fn push_csv_record(out: &mut String, fields: &[String], delimiter: char) {
+    for (idx, field) in fields.iter().enumerate() {
+        if idx > 0 {
+            out.push(delimiter);
+        }
+        if field.contains(delimiter)
+            || field.contains('"')
+            || field.contains('\n')
+            || field.contains('\r')
+        {
+            out.push('"');
+            for ch in field.chars() {
+                if ch == '"' {
+                    out.push('"');
+                }
+                out.push(ch);
+            }
+            out.push('"');
+        } else {
+            out.push_str(field);
+        }
+    }
+}
+
 /// Streaming CSV/TSV record parser that only materializes `headers` plus up to `max_rows` data
 /// rows in memory while still accurately counting `total_rows`, `ragged_rows`, and `max_cols`.
 #[allow(clippy::too_many_arguments)]
@@ -634,5 +726,13 @@ mod tests {
         assert!(md.contains("| name | role |"));
         assert!(md.contains("| --- | --- |"));
         assert!(md.contains("| Alice | eng |"));
+    }
+
+    #[test]
+    fn updates_csv_cell_with_quoting() {
+        let csv = "name,role\nAlice,eng\nBob,pm\n";
+        let updated = update_csv_cell(csv, ',', 0, 1, "senior, \"lead\"");
+        assert_eq!(updated, "name,role\nAlice,\"senior, \"\"lead\"\"\"\nBob,pm\n");
+        assert_eq!(update_csv_cell(csv, ',', 99, 0, "x"), csv);
     }
 }

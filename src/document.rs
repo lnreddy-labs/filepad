@@ -100,6 +100,9 @@ pub enum FileKind {
     Xml,
     Diff,
     Log,
+    Image,
+    Archive,
+    Sqlite,
     Binary,
 }
 
@@ -118,6 +121,9 @@ impl FileKind {
             FileKind::Xml => "XML".to_string(),
             FileKind::Diff => "Diff".to_string(),
             FileKind::Log => "Log".to_string(),
+            FileKind::Image => "Image".to_string(),
+            FileKind::Archive => "Archive".to_string(),
+            FileKind::Sqlite => "SQLite".to_string(),
             FileKind::Binary => "Binary".to_string(),
         }
     }
@@ -150,12 +156,18 @@ impl FileKind {
             FileKind::Xml => "XML".to_string(),
             FileKind::Diff => "DIFF".to_string(),
             FileKind::Log => "LOG".to_string(),
+            FileKind::Image => "IMG".to_string(),
+            FileKind::Archive => "ZIP".to_string(),
+            FileKind::Sqlite => "SQL".to_string(),
             FileKind::Binary => "BIN".to_string(),
         }
     }
 
     pub fn is_binary(&self) -> bool {
-        matches!(self, FileKind::Binary)
+        matches!(
+            self,
+            FileKind::Binary | FileKind::Image | FileKind::Archive | FileKind::Sqlite
+        )
     }
 
     pub fn is_structured(&self) -> bool {
@@ -177,13 +189,22 @@ impl FileKind {
                 | FileKind::Toml
                 | FileKind::Xml
                 | FileKind::Diff
+                | FileKind::Image
+                | FileKind::Archive
+                | FileKind::Sqlite
         )
     }
 
     pub fn default_view_mode(&self) -> ViewMode {
         match self {
             FileKind::Binary => ViewMode::Hex,
-            FileKind::Csv | FileKind::Tsv | FileKind::Log | FileKind::Diff => ViewMode::Preview,
+            FileKind::Csv
+            | FileKind::Tsv
+            | FileKind::Log
+            | FileKind::Diff
+            | FileKind::Image
+            | FileKind::Archive
+            | FileKind::Sqlite => ViewMode::Preview,
             FileKind::Markdown | FileKind::Json => ViewMode::Split,
             _ => ViewMode::Raw,
         }
@@ -451,6 +472,14 @@ pub struct Document {
     pub disk_modified: Option<SystemTime>,
     /// True when the backing file on disk appears newer than `disk_modified`.
     pub externally_changed: bool,
+    /// True when this document only holds a disk window of a large file.
+    pub is_streaming: bool,
+    /// Total file length on disk (used when `is_streaming` is true).
+    pub total_file_bytes: u64,
+    /// Current byte offset of the loaded window (used when `is_streaming` is true).
+    pub stream_offset: u64,
+    /// Length in bytes of the currently loaded window (used when `is_streaming` is true).
+    pub stream_window_bytes: usize,
     last_edit_kind: Option<EditKind>,
     last_edit_time: Option<Instant>,
     last_edit_line: Option<usize>,
@@ -484,6 +513,10 @@ impl Document {
             file_size_warning: None,
             disk_modified: None,
             externally_changed: false,
+            is_streaming: false,
+            total_file_bytes: 0,
+            stream_offset: 0,
+            stream_window_bytes: 0,
             last_edit_kind: None,
             last_edit_time: None,
             last_edit_line: None,
@@ -545,6 +578,69 @@ impl Document {
             file_size_warning,
             disk_modified,
             externally_changed: false,
+            is_streaming: false,
+            total_file_bytes: 0,
+            stream_offset: 0,
+            stream_window_bytes: 0,
+            last_edit_kind: None,
+            last_edit_time: None,
+            last_edit_line: None,
+        }
+    }
+
+    pub fn from_streaming(
+        id: u64,
+        path: PathBuf,
+        total_file_bytes: u64,
+        window_text: String,
+        kind: FileKind,
+        encoding: Encoding,
+        line_ending: LineEnding,
+    ) -> Self {
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| format!("Untitled-{id}"));
+        let disk_modified = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        let view_mode = kind.default_view_mode();
+        let stream_window_bytes = window_text.len();
+        let file_size_warning = Some(format!(
+            "Streaming mode ({}) — viewing disk window without loading entire file.",
+            Self::format_size(total_file_bytes as usize)
+        ));
+        Self {
+            id,
+            path: Some(path),
+            title,
+            raw_bytes: Vec::new(),
+            text: window_text,
+            kind,
+            encoding,
+            line_ending,
+            dirty: false,
+            read_only: true,
+            view_mode,
+            cursor_line: 0,
+            cursor_col: 0,
+            search_query: String::new(),
+            search_case_sensitive: false,
+            search_match_index: 0,
+            hex_page: 0,
+            log_filter: None,
+            revision: 0,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            selection_anchor: None,
+            file_size_warning,
+            disk_modified,
+            externally_changed: false,
+            is_streaming: true,
+            total_file_bytes,
+            stream_offset: 0,
+            stream_window_bytes,
             last_edit_kind: None,
             last_edit_time: None,
             last_edit_line: None,
@@ -571,7 +667,9 @@ impl Document {
     }
 
     pub fn byte_len(&self) -> usize {
-        if self.kind.is_binary() {
+        if self.is_streaming {
+            self.total_file_bytes as usize
+        } else if self.kind.is_binary() {
             self.raw_bytes.len()
         } else {
             self.text.len()

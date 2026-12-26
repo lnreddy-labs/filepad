@@ -15,6 +15,8 @@ pub struct SettingsModalCallbacks {
     pub on_toggle_use_spaces: SettingsAction,
     pub on_toggle_word_wrap: SettingsAction,
     pub on_toggle_follow_logs: SettingsAction,
+    pub on_edit_diff_tool: SettingsAction,
+    pub on_clear_diff_tool: SettingsAction,
     pub on_close: SettingsAction,
 }
 
@@ -72,6 +74,8 @@ fn setting_row(label: &'static str, theme: &Theme, control: AnyElement) -> AnyEl
 
 pub fn render_settings_modal(
     settings: &AppSettings,
+    editing_diff_tool: bool,
+    diff_tool_draft: &str,
     theme: &Theme,
     cb: SettingsModalCallbacks,
 ) -> AnyElement {
@@ -82,6 +86,8 @@ pub fn render_settings_modal(
 
     let on_font_dec = cb.on_font_dec;
     let on_font_inc = cb.on_font_inc;
+    let on_edit_diff_tool = cb.on_edit_diff_tool;
+    let on_clear_diff_tool = cb.on_clear_diff_tool;
     let on_tab_size = std::rc::Rc::new(cb.on_tab_size);
 
     let font_control = div()
@@ -169,11 +175,65 @@ pub fn render_settings_modal(
         );
     }
 
-    let diff_tool_label = settings
+    let configured_tool = settings
         .external_diff_tool
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("Not configured (set in settings.json)");
+        .filter(|s| !s.trim().is_empty());
+    let has_tool_or_draft = configured_tool.is_some() || !diff_tool_draft.trim().is_empty();
+
+    let caret = || {
+        div()
+            .w(px(1.5))
+            .h(px(13.0))
+            .flex_shrink_0()
+            .bg(theme.caret_color)
+    };
+
+    let diff_tool_box = if editing_diff_tool {
+        let mut inner = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap();
+        if diff_tool_draft.is_empty() {
+            inner = inner.child(caret()).child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child("e.g. meld, code --diff, bcomp"),
+            );
+        } else {
+            inner = inner
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.text_primary)
+                        .child(SharedString::from(diff_tool_draft.to_string())),
+                )
+                .child(caret());
+        }
+        inner
+    } else {
+        div()
+            .flex_1()
+            .min_w_0()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .text_xs()
+            .text_color(if configured_tool.is_some() {
+                theme.text_primary
+            } else {
+                theme.text_muted
+            })
+            .child(SharedString::from(
+                configured_tool
+                    .unwrap_or("Click to set (e.g. meld, code)")
+                    .to_string(),
+            ))
+    };
 
     div()
         .id("settings-backdrop")
@@ -282,31 +342,83 @@ pub fn render_settings_modal(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(4.0))
+                                .gap(px(5.0))
                                 .py(px(10.0))
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .text_color(theme.text_secondary)
-                                        .child("External Diff Tool"),
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.text_secondary)
+                                                .child("External Diff Tool"),
+                                        )
+                                        .when(editing_diff_tool, |el| {
+                                            el.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted)
+                                                    .child("Enter to save · Esc to cancel"),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     div()
-                                        .px(px(8.0))
-                                        .py(px(5.0))
-                                        .rounded(px(4.0))
-                                        .bg(theme.bg_input)
-                                        .border_1()
-                                        .border_color(theme.border_subtle)
-                                        .text_xs()
-                                        .text_color(if settings.external_diff_tool.is_some() {
-                                            theme.text_primary
-                                        } else {
-                                            theme.text_muted
-                                        })
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .child(SharedString::from(diff_tool_label.to_string())),
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .id("settings-diff-tool-input")
+                                                .flex()
+                                                .flex_row()
+                                                .items_center()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .h(px(26.0))
+                                                .px(px(8.0))
+                                                .rounded(px(4.0))
+                                                .bg(theme.bg_input)
+                                                .border_1()
+                                                .border_color(if editing_diff_tool {
+                                                    theme.border_focus
+                                                } else {
+                                                    theme.border_subtle
+                                                })
+                                                .cursor_pointer()
+                                                .hover(|s| s.border_color(theme.border_focus))
+                                                .on_click(move |ev, window, cx| {
+                                                    on_edit_diff_tool(ev, window, cx)
+                                                })
+                                                .child(diff_tool_box),
+                                        )
+                                        .when(has_tool_or_draft, |el| {
+                                            el.child(
+                                                div()
+                                                    .id("settings-diff-tool-clear")
+                                                    .px(px(8.0))
+                                                    .py(px(4.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(theme.bg_input)
+                                                    .border_1()
+                                                    .border_color(theme.border_subtle)
+                                                    .text_xs()
+                                                    .text_color(theme.text_muted)
+                                                    .cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.border_color(theme.border_focus)
+                                                            .text_color(theme.text_primary)
+                                                    })
+                                                    .on_click(move |ev, window, cx| {
+                                                        on_clear_diff_tool(ev, window, cx)
+                                                    })
+                                                    .child("Clear"),
+                                            )
+                                        }),
                                 ),
                         ),
                 )

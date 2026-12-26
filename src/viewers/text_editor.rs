@@ -19,12 +19,14 @@ pub type EditorMouseDownFn =
 pub type EditorMouseMoveFn = Rc<dyn Fn(usize, usize, &mut Window, &mut gpui::App)>;
 pub type EditorMouseUpFn = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
 pub type EditorScrollWheelFn = Rc<dyn Fn(isize, &mut Window, &mut gpui::App)>;
+pub type EditorContextMenuFn = Rc<dyn Fn(f32, f32, &mut Window, &mut gpui::App)>;
 
 pub struct TextEditorCallbacks {
     pub on_mouse_down: EditorMouseDownFn,
     pub on_mouse_move: EditorMouseMoveFn,
     pub on_mouse_up: EditorMouseUpFn,
     pub on_scroll_wheel: EditorScrollWheelFn,
+    pub on_context_menu: Option<EditorContextMenuFn>,
 }
 
 #[derive(Debug, Clone)]
@@ -388,7 +390,6 @@ struct StyledSpan {
     text: String,
     color: gpui::Rgba,
     bg: Option<gpui::Rgba>,
-    rounded: bool,
 }
 
 fn char_in_ranges(col: usize, ranges: &[(usize, usize)]) -> bool {
@@ -435,7 +436,6 @@ fn build_highlighted_spans(
                 text,
                 color,
                 bg: None,
-                rounded: false,
             })
             .collect();
     }
@@ -446,7 +446,6 @@ fn build_highlighted_spans(
     for (tok_text, color) in raw_tokens {
         let mut cur_buf = String::new();
         let mut cur_bg: Option<gpui::Rgba> = None;
-        let mut cur_rounded = false;
         let mut first = true;
 
         for ch in tok_text.chars() {
@@ -457,34 +456,31 @@ fn build_highlighted_spans(
             let is_bracket = bracket_cols.contains(&col);
 
             // Keep search tint visible even on selected text or the active line.
-            let (bg, rounded) = if is_active_search {
-                (Some(active_search_bg), true)
+            let bg = if is_active_search {
+                Some(active_search_bg)
             } else if is_search {
-                (Some(search_bg), true)
+                Some(search_bg)
             } else if is_sel {
-                (Some(theme.bg_selection), false)
+                Some(theme.bg_selection)
             } else if is_bracket {
-                (Some(bracket_bg), true)
+                Some(bracket_bg)
             } else {
-                (None, false)
+                None
             };
 
             if first {
                 cur_bg = bg;
-                cur_rounded = rounded;
                 cur_buf.push(ch);
                 first = false;
-            } else if bg == cur_bg && rounded == cur_rounded {
+            } else if bg == cur_bg {
                 cur_buf.push(ch);
             } else {
                 spans.push(StyledSpan {
                     text: std::mem::take(&mut cur_buf),
                     color,
                     bg: cur_bg,
-                    rounded: cur_rounded,
                 });
                 cur_bg = bg;
-                cur_rounded = rounded;
                 cur_buf.push(ch);
             }
             col += 1;
@@ -495,7 +491,6 @@ fn build_highlighted_spans(
                 text: cur_buf,
                 color,
                 bg: cur_bg,
-                rounded: cur_rounded,
             });
         }
     }
@@ -777,6 +772,7 @@ pub fn render_text_editor_with_options(
 
     let on_up_bg = cb.on_mouse_up;
     let on_scroll = cb.on_scroll_wheel;
+    let on_ctx = cb.on_context_menu;
     div()
         .id("text-editor-scroll")
         .flex()
@@ -787,6 +783,11 @@ pub fn render_text_editor_with_options(
         .bg(theme.bg_surface)
         .on_mouse_up(MouseButton::Left, move |_ev, window, cx| {
             on_up_bg(window, cx);
+        })
+        .when_some(on_ctx, |el, handler| {
+            el.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                handler(f32::from(ev.position.x), f32::from(ev.position.y), window, cx);
+            })
         })
         .on_scroll(move |ev, window, cx| {
             let delta_lines = match ev.delta {
