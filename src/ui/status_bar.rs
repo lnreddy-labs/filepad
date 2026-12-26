@@ -33,16 +33,14 @@ pub fn render_status_bar(
     let sep = || div().text_xs().text_color(theme.border).child("·");
 
     let left = if let Some(doc) = doc {
-        let pos = if selection_chars > 0 {
-            format!(
-                "Ln {}, Col {} · {} sel",
-                doc.cursor_line + 1,
-                doc.cursor_col + 1,
-                selection_chars
-            )
-        } else {
-            format!("Ln {}, Col {}", doc.cursor_line + 1, doc.cursor_col + 1)
-        };
+        let mut pos = format!("Ln {}, Col {}", doc.cursor_line + 1, doc.cursor_col + 1);
+        let cursors = doc.cursor_count();
+        if cursors > 1 {
+            pos.push_str(&format!(" · {cursors} cursors"));
+        }
+        if selection_chars > 0 {
+            pos.push_str(&format!(" · {selection_chars} sel"));
+        }
         let lines = doc.line_count();
         let line_label = if lines == 1 { "line" } else { "lines" };
         let words = doc.word_count();

@@ -13,8 +13,8 @@ pub mod text_editor;
 
 pub use cache::ViewCache;
 pub use text_editor::{
-    EditorContextMenuFn, EditorMouseDownFn, EditorMouseMoveFn, EditorMouseUpFn, EditorOptions,
-    EditorScrollWheelFn, TextEditorCallbacks,
+    EditorAltClickFn, EditorColumnDragFn, EditorContextMenuFn, EditorMouseDownFn,
+    EditorMouseMoveFn, EditorMouseUpFn, EditorOptions, EditorScrollWheelFn, TextEditorCallbacks,
 };
 
 use crate::document::{Document, FileKind, ViewMode};
@@ -198,6 +198,8 @@ pub fn render_document_view_ex(
                     on_mouse_up: cb.editor.on_mouse_up.clone(),
                     on_scroll_wheel: cb.editor.on_scroll_wheel.clone(),
                     on_context_menu: cb.editor.on_context_menu.clone(),
+                    on_alt_click: cb.editor.on_alt_click.clone(),
+                    on_column_drag: cb.editor.on_column_drag.clone(),
                 },
             );
             let right_cb = ViewerCallbacks {

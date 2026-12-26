@@ -17,6 +17,7 @@ pub struct ToolbarCallbacks {
     pub on_copy: ToolbarAction,
     pub on_toggle_wrap: ToolbarAction,
     pub on_stream_prev: ToolbarAction,
+    pub on_stream_jump: ToolbarAction,
     pub on_stream_next: ToolbarAction,
     pub on_mode: ToolbarModeAction,
 }
@@ -58,6 +59,12 @@ pub fn render_toolbar(
     let can_redo = doc.map(|d| d.can_redo()).unwrap_or(false);
     let supports_preview = doc.map(|d| d.kind.supports_preview()).unwrap_or(false);
     let is_streaming = doc.map(|d| d.is_streaming).unwrap_or(false);
+    let stream_pct = doc
+        .map(|d| {
+            let pct = (d.stream_offset.saturating_mul(100)) / d.total_file_bytes.max(1);
+            format!("{pct}%")
+        })
+        .unwrap_or_else(|| "0%".to_string());
 
     let active_mode = doc.map(|d| d.view_mode);
 
@@ -70,6 +77,7 @@ pub fn render_toolbar(
     let on_copy = cb.on_copy;
     let on_toggle_wrap = cb.on_toggle_wrap;
     let on_stream_prev = cb.on_stream_prev;
+    let on_stream_jump = cb.on_stream_jump;
     let on_stream_next = cb.on_stream_next;
     let on_mode = std::rc::Rc::new(cb.on_mode);
 
@@ -206,6 +214,19 @@ pub fn render_toolbar(
                         false,
                         on_stream_prev,
                     ))
+                    .child(
+                        div()
+                            .id("tb-stream-jump")
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .text_xs()
+                            .text_color(theme.text_muted)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
+                            .on_click(move |ev, window, cx| on_stream_jump(ev, window, cx))
+                            .child(SharedString::from(stream_pct)),
+                    )
                     .child(action_btn(
                         "tb-stream-next",
                         "▶",

@@ -33,7 +33,7 @@ pub use json::{
 };
 pub use large_file::{
     LARGE_FILE_STREAM_THRESHOLD, STREAM_TEXT_WINDOW_BYTES, collect_folder_files, read_file_range,
-    read_text_window,
+    read_text_window, search_file_next, search_file_streaming,
 };
 pub use log::{LogLevel, LogLine, LogSummary, ParsedLog, classify_log_line, filter_log_lines, parse_log};
 pub use markdown::{MarkdownBlock, parse_markdown};

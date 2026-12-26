@@ -480,6 +480,10 @@ pub struct Document {
     pub stream_offset: u64,
     /// Length in bytes of the currently loaded window (used when `is_streaming` is true).
     pub stream_window_bytes: usize,
+    /// Additional `(line, col)` carets beyond the primary `(cursor_line, cursor_col)`.
+    pub extra_cursors: Vec<(usize, usize)>,
+    /// Ordered `(start, end)` selection ranges for multi-cursor and column/box edits.
+    pub extra_selections: Vec<((usize, usize), (usize, usize))>,
     last_edit_kind: Option<EditKind>,
     last_edit_time: Option<Instant>,
     last_edit_line: Option<usize>,
@@ -517,6 +521,8 @@ impl Document {
             total_file_bytes: 0,
             stream_offset: 0,
             stream_window_bytes: 0,
+            extra_cursors: Vec::new(),
+            extra_selections: Vec::new(),
             last_edit_kind: None,
             last_edit_time: None,
             last_edit_line: None,
@@ -582,6 +588,8 @@ impl Document {
             total_file_bytes: 0,
             stream_offset: 0,
             stream_window_bytes: 0,
+            extra_cursors: Vec::new(),
+            extra_selections: Vec::new(),
             last_edit_kind: None,
             last_edit_time: None,
             last_edit_line: None,
@@ -641,6 +649,8 @@ impl Document {
             total_file_bytes,
             stream_offset: 0,
             stream_window_bytes,
+            extra_cursors: Vec::new(),
+            extra_selections: Vec::new(),
             last_edit_kind: None,
             last_edit_time: None,
             last_edit_line: None,
@@ -667,7 +677,9 @@ impl Document {
     }
 
     pub fn byte_len(&self) -> usize {
-        if self.is_streaming {
+        if self.is_streaming
+            || (self.total_file_bytes > 0 && self.raw_bytes.is_empty() && self.text.is_empty())
+        {
             self.total_file_bytes as usize
         } else if self.kind.is_binary() {
             self.raw_bytes.len()
@@ -927,6 +939,7 @@ impl Document {
             }
         }
         self.selection_anchor = None;
+        self.clear_extra_cursors();
         self.last_edit_kind = None;
         self.last_edit_time = None;
         self.last_edit_line = None;
@@ -978,6 +991,7 @@ impl Document {
             }
         }
         self.selection_anchor = None;
+        self.clear_extra_cursors();
         self.last_edit_kind = None;
         self.last_edit_time = None;
         self.last_edit_line = None;
@@ -988,6 +1002,34 @@ impl Document {
 
     pub fn clear_selection(&mut self) {
         self.selection_anchor = None;
+    }
+
+    /// Clear all additional cursors and extra selection ranges.
+    pub fn clear_extra_cursors(&mut self) {
+        self.extra_cursors.clear();
+        self.extra_selections.clear();
+    }
+
+    /// Toggle an extra cursor at `(line, col)` (ignored if equal to the primary cursor).
+    pub fn toggle_extra_cursor(&mut self, line: usize, col: usize) {
+        if (line, col) == (self.cursor_line, self.cursor_col) {
+            return;
+        }
+        if let Some(idx) = self.extra_cursors.iter().position(|&c| c == (line, col)) {
+            self.extra_cursors.remove(idx);
+        } else {
+            self.extra_cursors.push((line, col));
+        }
+    }
+
+    /// Total number of active cursors (primary + extra cursors).
+    pub fn cursor_count(&self) -> usize {
+        1 + self.extra_cursors.len()
+    }
+
+    /// True when any extra cursor or extra selection is active.
+    pub fn has_multi_cursor(&self) -> bool {
+        !self.extra_cursors.is_empty() || !self.extra_selections.is_empty()
     }
 
     pub fn has_selection(&self) -> bool {
@@ -1048,6 +1090,7 @@ impl Document {
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.selection_anchor = None;
+        self.clear_extra_cursors();
         self.last_edit_kind = None;
         self.last_edit_time = None;
         self.last_edit_line = None;

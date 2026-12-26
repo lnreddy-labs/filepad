@@ -20,6 +20,8 @@ pub type EditorMouseMoveFn = Rc<dyn Fn(usize, usize, &mut Window, &mut gpui::App
 pub type EditorMouseUpFn = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
 pub type EditorScrollWheelFn = Rc<dyn Fn(isize, &mut Window, &mut gpui::App)>;
 pub type EditorContextMenuFn = Rc<dyn Fn(f32, f32, &mut Window, &mut gpui::App)>;
+pub type EditorAltClickFn = Rc<dyn Fn(usize, usize, &mut Window, &mut gpui::App)>;
+pub type EditorColumnDragFn = Rc<dyn Fn(usize, usize, &mut Window, &mut gpui::App)>;
 
 pub struct TextEditorCallbacks {
     pub on_mouse_down: EditorMouseDownFn,
@@ -27,6 +29,8 @@ pub struct TextEditorCallbacks {
     pub on_mouse_up: EditorMouseUpFn,
     pub on_scroll_wheel: EditorScrollWheelFn,
     pub on_context_menu: Option<EditorContextMenuFn>,
+    pub on_alt_click: Option<EditorAltClickFn>,
+    pub on_column_drag: Option<EditorColumnDragFn>,
 }
 
 #[derive(Debug, Clone)]
@@ -402,7 +406,7 @@ fn char_in_ranges(col: usize, ranges: &[(usize, usize)]) -> bool {
 fn build_highlighted_spans(
     line_text: &str,
     lang: Option<&str>,
-    sel_cols: Option<(usize, usize)>,
+    sel_ranges: &[(usize, usize)],
     search_matches: &[(usize, usize)],
     active_search_match: Option<(usize, usize)>,
     bracket_cols: &[usize],
@@ -418,7 +422,6 @@ fn build_highlighted_spans(
         ThemeKind::Dark => rgba(0x69a7f833),
         ThemeKind::Light => rgba(0x0969da24),
     };
-    let sel_range = sel_cols.filter(|(s, e)| s < e);
 
     let raw_tokens: Vec<(String, gpui::Rgba)> = if let Some(lang_name) = lang {
         tokenize_line(line_text, lang_name)
@@ -429,7 +432,7 @@ fn build_highlighted_spans(
         vec![(line_text.to_string(), theme.text_primary)]
     };
 
-    if sel_range.is_none() && search_matches.is_empty() && bracket_cols.is_empty() {
+    if sel_ranges.is_empty() && search_matches.is_empty() && bracket_cols.is_empty() {
         return raw_tokens
             .into_iter()
             .map(|(text, color)| StyledSpan {
@@ -452,7 +455,7 @@ fn build_highlighted_spans(
             let is_active_search =
                 active_search_match.is_some_and(|(s, e)| col >= s && col < e);
             let is_search = is_active_search || char_in_ranges(col, search_matches);
-            let is_sel = sel_range.is_some_and(|(s, e)| col >= s && col < e);
+            let is_sel = char_in_ranges(col, sel_ranges);
             let is_bracket = bracket_cols.contains(&col);
 
             // Keep search tint visible even on selected text or the active line.
@@ -571,9 +574,28 @@ pub fn render_text_editor_with_options(
         let line_chars = line_text.chars().count();
         let is_active = idx == doc.cursor_line;
         let show_caret = is_active && is_focused && !doc.read_only;
+        let show_extra_carets = is_focused && !doc.read_only;
         let line_no = format!("{:>width$}", idx + 1, width = gutter_digits);
-        let sel_cols = line_selection_cols(selection, idx, line_chars);
-        let sel_trailing_empty = sel_cols.is_some_and(|(s, e)| s == e);
+
+        let mut sel_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut trailing_markers: Vec<usize> = Vec::new();
+        if let Some((s, e)) = line_selection_cols(selection, idx, line_chars) {
+            if s < e {
+                sel_ranges.push((s, e));
+            } else {
+                trailing_markers.push(s);
+            }
+        }
+        for &extra_sel in &doc.extra_selections {
+            if let Some((s, e)) = line_selection_cols(Some(extra_sel), idx, line_chars) {
+                if s < e {
+                    sel_ranges.push((s, e));
+                } else {
+                    trailing_markers.push(s);
+                }
+            }
+        }
+
         let search_matches =
             find_search_matches(line_text, &doc.search_query, doc.search_case_sensitive);
         let active_search_match = if is_active {
@@ -611,7 +633,7 @@ pub fn render_text_editor_with_options(
         let spans = build_highlighted_spans(
             line_text,
             lang,
-            sel_cols,
+            &sel_ranges,
             &search_matches,
             active_search_match,
             &bracket_cols,
@@ -650,7 +672,7 @@ pub fn render_text_editor_with_options(
             .when(!options.word_wrap, |el| el.whitespace_nowrap())
             .child(text_row);
 
-        if let Some((s_col, _)) = sel_cols.filter(|_| sel_trailing_empty) {
+        for s_col in trailing_markers {
             let marker_x = match &shaped_line {
                 Some(s) => f32::from(s.x_for_index(char_to_byte(line_text, s_col))),
                 None => 0.0,
@@ -683,9 +705,32 @@ pub fn render_text_editor_with_options(
             );
         }
 
+        if show_extra_carets {
+            for &(el_line, el_col) in &doc.extra_cursors {
+                if el_line == idx {
+                    let caret_col = el_col.min(line_chars);
+                    let caret_x = match &shaped_line {
+                        Some(s) => f32::from(s.x_for_index(char_to_byte(line_text, caret_col))),
+                        None => 0.0,
+                    };
+                    line_content = line_content.child(
+                        div()
+                            .absolute()
+                            .left(px(caret_x))
+                            .top(px(caret_top))
+                            .w(px(2.0))
+                            .h(px(caret_h))
+                            .bg(theme.caret_color),
+                    );
+                }
+            }
+        }
+
         let on_down = cb.on_mouse_down.clone();
         let on_move = cb.on_mouse_move.clone();
         let on_up = cb.on_mouse_up.clone();
+        let on_alt_click = cb.on_alt_click.clone();
+        let on_col_drag = cb.on_column_drag.clone();
         let shaped_for_down = shaped_line.clone();
         let line_for_down = (*line_text).to_string();
         let shaped_for_move = shaped_line;
@@ -719,7 +764,13 @@ pub fn render_text_editor_with_options(
                         shaped_for_down.as_ref(),
                         &line_for_down,
                     );
-                    on_down(idx, col, ev.modifiers.shift, ev.click_count, window, cx);
+                    if ev.modifiers.alt
+                        && let Some(ref handler) = on_alt_click
+                    {
+                        handler(idx, col, window, cx);
+                    } else {
+                        on_down(idx, col, ev.modifiers.shift, ev.click_count, window, cx);
+                    }
                 })
                 .on_mouse_move(move |ev, window, cx| {
                     if ev.pressed_button == Some(MouseButton::Left) {
@@ -729,7 +780,14 @@ pub fn render_text_editor_with_options(
                             shaped_for_move.as_ref(),
                             &line_for_move,
                         );
-                        on_move(idx, col, window, cx);
+                        if ev.modifiers.alt
+                            && ev.modifiers.shift
+                            && let Some(ref handler) = on_col_drag
+                        {
+                            handler(idx, col, window, cx);
+                        } else {
+                            on_move(idx, col, window, cx);
+                        }
                     }
                 })
                 .on_mouse_up(MouseButton::Left, move |_ev, window, cx| {

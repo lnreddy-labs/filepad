@@ -7,8 +7,8 @@ use crate::formats::{
     detect_file_kind, find_matches_ex, minify_json, next_match_index, next_word_col, parse_table,
     prev_match_index, prev_word_col, pretty_print_json, pretty_print_toml, pretty_print_xml,
     pretty_print_yaml, read_file_range, read_text_window, read_zip_entry_text, replace_matches,
-    search_in_folder, selection_char_count, sniff_delimiter, table_to_json, table_to_markdown,
-    update_csv_cell, word_bounds_at,
+    search_file_next, search_in_folder, selection_char_count, sniff_delimiter, table_to_json,
+    table_to_markdown, update_csv_cell, word_bounds_at,
 };
 use crate::session::{
     AppSettings, SessionState, TabSessionMeta, load_recovery_buffers, load_session, load_settings,
@@ -88,6 +88,10 @@ pub struct FilepadApp {
     pub goto_line_open: bool,
     pub goto_line_query: String,
     pub goto_line_cursor: usize,
+    pub jump_offset_open: bool,
+    pub jump_offset_query: String,
+    pub jump_offset_cursor: usize,
+    pub column_drag_anchor: Option<(usize, usize)>,
     pub pending_close_tab: Option<usize>,
     pub status_message: Option<String>,
     pub status_message_at: Option<Instant>,
@@ -174,6 +178,10 @@ impl FilepadApp {
             goto_line_open: false,
             goto_line_query: String::new(),
             goto_line_cursor: 0,
+            jump_offset_open: false,
+            jump_offset_query: String::new(),
+            jump_offset_cursor: 0,
+            column_drag_anchor: None,
             pending_close_tab: None,
             status_message: None,
             status_message_at: None,
@@ -1221,7 +1229,7 @@ impl FilepadApp {
                 }
                 return;
             }
-            let Some(((sl, sc), (el, ec))) = tab.document.selection_range() else {
+            let Some(primary_range @ ((sl, sc), (el, ec))) = tab.document.selection_range() else {
                 return;
             };
             let start = Self::line_col_byte_offset(&tab.document.text, sl, sc);
@@ -1230,20 +1238,210 @@ impl FilepadApp {
             if selected.is_empty() {
                 return;
             }
-            let next_pos = tab.document.text[end..]
-                .find(&selected)
-                .map(|r| end + r)
-                .or_else(|| tab.document.text[..start].find(&selected));
-            if let Some(pos) = next_pos {
-                let (nl, nc) = Self::byte_to_line_col(&tab.document.text, pos);
-                let (el2, ec2) = Self::byte_to_line_col(&tab.document.text, pos + selected.len());
-                tab.document.selection_anchor = Some((nl.saturating_sub(1), nc.saturating_sub(1)));
-                tab.document.cursor_line = el2.saturating_sub(1);
-                tab.document.cursor_col = ec2.saturating_sub(1);
-                tab.scroll_offset_lines = tab.document.cursor_line.saturating_sub(5);
+            let mut search_from = tab
+                .document
+                .extra_selections
+                .last()
+                .map(|&(_, (elx, ecx))| Self::line_col_byte_offset(&tab.document.text, elx, ecx))
+                .unwrap_or(end);
+            if search_from > tab.document.text.len() {
+                search_from = 0;
+            }
+
+            let find_next = |from: usize| -> Option<((usize, usize), (usize, usize))> {
+                let mut pos = from;
+                while pos <= tab.document.text.len() {
+                    let rel = tab.document.text[pos..].find(&selected)?;
+                    let abs = pos + rel;
+                    let (l1, c1) = Self::byte_to_line_col(&tab.document.text, abs);
+                    let (l2, c2) =
+                        Self::byte_to_line_col(&tab.document.text, abs + selected.len());
+                    let range = (
+                        (l1.saturating_sub(1), c1.saturating_sub(1)),
+                        (l2.saturating_sub(1), c2.saturating_sub(1)),
+                    );
+                    if range != primary_range && !tab.document.extra_selections.contains(&range) {
+                        return Some(range);
+                    }
+                    pos = abs + selected.len().max(1);
+                }
+                None
+            };
+
+            if let Some(range @ (_, end_pos)) = find_next(search_from).or_else(|| find_next(0)) {
+                tab.document.extra_selections.push(range);
+                if !tab.document.extra_cursors.contains(&end_pos)
+                    && end_pos != (tab.document.cursor_line, tab.document.cursor_col)
+                {
+                    tab.document.extra_cursors.push(end_pos);
+                }
+                tab.scroll_offset_lines = end_pos.0.saturating_sub(5);
                 cx.notify();
             }
         }
+    }
+
+    pub fn select_all_occurrences(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            if !tab.document.has_selection() {
+                let lines = split_lines_cr_aware(&tab.document.text);
+                let line_idx = tab.document.cursor_line.min(lines.len().saturating_sub(1));
+                let line_text = lines.get(line_idx).copied().unwrap_or("");
+                let (w_start, w_end) = word_bounds_at(line_text, tab.document.cursor_col);
+                if w_start >= w_end {
+                    return;
+                }
+                tab.document.selection_anchor = Some((line_idx, w_start));
+                tab.document.cursor_line = line_idx;
+                tab.document.cursor_col = w_end;
+            }
+            let Some(primary_range @ ((sl, sc), (el, ec))) = tab.document.selection_range() else {
+                return;
+            };
+            let start = Self::line_col_byte_offset(&tab.document.text, sl, sc);
+            let end = Self::line_col_byte_offset(&tab.document.text, el, ec);
+            let selected = tab.document.text.get(start..end).unwrap_or("").to_string();
+            if selected.is_empty() {
+                return;
+            }
+            tab.document.clear_extra_cursors();
+            let mut pos = 0usize;
+            while pos <= tab.document.text.len() && tab.document.extra_cursors.len() < 500 {
+                let Some(rel) = tab.document.text[pos..].find(&selected) else {
+                    break;
+                };
+                let abs = pos + rel;
+                let (l1, c1) = Self::byte_to_line_col(&tab.document.text, abs);
+                let (l2, c2) = Self::byte_to_line_col(&tab.document.text, abs + selected.len());
+                let range = (
+                    (l1.saturating_sub(1), c1.saturating_sub(1)),
+                    (l2.saturating_sub(1), c2.saturating_sub(1)),
+                );
+                if range != primary_range {
+                    tab.document.extra_selections.push(range);
+                    tab.document.extra_cursors.push(range.1);
+                }
+                pos = abs + selected.len().max(1);
+            }
+            let count = tab.document.cursor_count();
+            self.set_status(format!("Selected {count} occurrences"));
+            cx.notify();
+        }
+    }
+
+    pub fn clear_extra_cursors(&mut self, cx: &mut Context<Self>) {
+        if let Some(tab) = self.active_tab_mut() {
+            tab.document.clear_extra_cursors();
+            self.column_drag_anchor = None;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_jump_offset(&mut self, cx: &mut Context<Self>) {
+        self.jump_offset_open = !self.jump_offset_open;
+        if self.jump_offset_open {
+            self.jump_offset_query.clear();
+            self.jump_offset_cursor = 0;
+            self.palette_open = false;
+            self.quick_open_open = false;
+            self.find_open = false;
+            self.goto_line_open = false;
+            self.find_in_files_open = false;
+            self.settings_open = false;
+            self.context_menu = None;
+        }
+        cx.notify();
+    }
+
+    fn parse_offset_or_percent(input: &str, total_bytes: u64) -> Option<u64> {
+        let s = input.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if let Some(pct_str) = s.strip_suffix('%') {
+            let pct = pct_str.trim().parse::<f64>().ok()?;
+            let clamped = pct.clamp(0.0, 100.0) / 100.0;
+            Some(((total_bytes as f64) * clamped).round() as u64)
+        } else if let Some(hex_str) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            u64::from_str_radix(hex_str.trim(), 16).ok().map(|v| v.min(total_bytes))
+        } else {
+            s.parse::<u64>().ok().map(|v| v.min(total_bytes))
+        }
+    }
+
+    fn commit_jump_offset(&mut self, cx: &mut Context<Self>) {
+        let query = self.jump_offset_query.trim().to_string();
+        self.jump_offset_open = false;
+        self.jump_offset_query.clear();
+        self.jump_offset_cursor = 0;
+
+        let Some((path_opt, total_bytes, is_streaming, view_mode)) = self.active_tab().map(|t| {
+            (
+                t.document.path.clone(),
+                t.document.byte_len() as u64,
+                t.document.is_streaming,
+                t.document.view_mode,
+            )
+        }) else {
+            cx.notify();
+            return;
+        };
+
+        let Some(target) = Self::parse_offset_or_percent(&query, total_bytes) else {
+            self.set_status("Enter bytes (100000), hex (0x1A00), or percent (50%)");
+            cx.notify();
+            return;
+        };
+
+        if view_mode == ViewMode::Hex {
+            let page_bytes = (DEFAULT_BYTES_PER_ROW * DEFAULT_ROWS_PER_PAGE) as u64;
+            let page = (target / page_bytes) as usize;
+            if let Some(tab) = self.active_tab_mut() {
+                tab.document.hex_page = page;
+            }
+            self.hex_selected_offset = target as usize;
+            self.set_status(format!("Jumped to offset 0x{target:X}"));
+            cx.notify();
+            return;
+        }
+
+        if is_streaming
+            && let Some(path) = path_opt
+        {
+            match read_text_window(&path, target, STREAM_TEXT_WINDOW_BYTES) {
+                Ok((text, actual_offset, total_len)) => {
+                    if let Some(tab) = self.active_tab_mut() {
+                        tab.document.text = text;
+                        tab.document.stream_offset = actual_offset;
+                        tab.document.stream_window_bytes = tab.document.text.len();
+                        tab.document.total_file_bytes = total_len;
+                        tab.document.cursor_line = 0;
+                        tab.document.cursor_col = 0;
+                        tab.scroll_offset_lines = 0;
+                        tab.document.revision = tab.document.revision.wrapping_add(1);
+                    }
+                    self.set_status(format!(
+                        "Jumped to {} (0x{:X})",
+                        Document::format_size(actual_offset as usize),
+                        actual_offset
+                    ));
+                }
+                Err(e) => self.set_status(format!("Jump failed: {e}")),
+            }
+        } else {
+            let target_byte = (target as usize).min(
+                self.active_tab()
+                    .map(|t| t.document.text.len())
+                    .unwrap_or(0),
+            );
+            let (l, c) = self
+                .active_tab()
+                .map(|t| Self::byte_to_line_col(&t.document.text, target_byte))
+                .unwrap_or((1, 1));
+            self.jump_to_line_col(l, c, cx);
+            return;
+        }
+        cx.notify();
     }
 
     fn apply_text_transform<F>(&mut self, msg: &'static str, f: F, cx: &mut Context<Self>)
@@ -1872,6 +2070,9 @@ impl FilepadApp {
             PaletteCommand::CopyAsJson => self.copy_table_as_json(cx),
             PaletteCommand::CopyAsMarkdown => self.copy_table_as_markdown(cx),
             PaletteCommand::ToggleLogFollow => self.toggle_log_follow(cx),
+            PaletteCommand::JumpToOffset => self.toggle_jump_offset(cx),
+            PaletteCommand::ClearExtraCursors => self.clear_extra_cursors(cx),
+            PaletteCommand::SelectAllOccurrences => self.select_all_occurrences(cx),
         }
     }
 
@@ -1910,6 +2111,21 @@ impl FilepadApp {
     fn jump_search_match(&mut self, delta: isize, cx: &mut Context<Self>) {
         let whole_word = self.search_whole_word;
         let use_regex = self.search_use_regex;
+        let streaming_info = self.active_tab().and_then(|t| {
+            if t.document.is_streaming {
+                Some((
+                    t.document.path.clone()?,
+                    t.document.search_query.clone(),
+                    t.document.search_case_sensitive,
+                    t.document.stream_offset,
+                    t.document.stream_window_bytes as u64,
+                ))
+            } else {
+                None
+            }
+        });
+
+        let mut need_stream_next = false;
         if let Some(tab) = self.active_tab_mut() {
             let opts = SearchOptions {
                 case_sensitive: tab.document.search_case_sensitive,
@@ -1918,26 +2134,80 @@ impl FilepadApp {
             };
             let matches = find_matches_ex(&tab.document.text, &tab.document.search_query, opts);
             if matches.is_empty() {
+                if tab.document.is_streaming && !tab.document.search_query.is_empty() {
+                    need_stream_next = true;
+                } else {
+                    return;
+                }
+            } else if delta >= 0
+                && tab.document.is_streaming
+                && tab.document.search_match_index + 1 >= matches.len()
+            {
+                need_stream_next = true;
+            } else {
+                let next = if delta >= 0 {
+                    next_match_index(tab.document.search_match_index, matches.len())
+                } else {
+                    prev_match_index(tab.document.search_match_index, matches.len())
+                };
+                tab.document.search_match_index = next;
+                let hit = &matches[next];
+                let line = hit.line.saturating_sub(1);
+                let col = hit.col.saturating_sub(1);
+                tab.document.cursor_line = line;
+                tab.document.cursor_col = col;
+                tab.document.clear_selection();
+                if line < tab.scroll_offset_lines {
+                    tab.scroll_offset_lines = line;
+                } else if line > tab.scroll_offset_lines + 30 {
+                    tab.scroll_offset_lines = line.saturating_sub(10);
+                }
+                cx.notify();
                 return;
             }
-            let next = if delta >= 0 {
-                next_match_index(tab.document.search_match_index, matches.len())
-            } else {
-                prev_match_index(tab.document.search_match_index, matches.len())
+        }
+
+        if need_stream_next
+            && let Some((path, query, case_sensitive, stream_offset, window_bytes)) = streaming_info
+        {
+            let opts = SearchOptions {
+                case_sensitive,
+                whole_word,
+                use_regex,
             };
-            tab.document.search_match_index = next;
-            let hit = &matches[next];
-            let line = hit.line.saturating_sub(1);
-            let col = hit.col.saturating_sub(1);
-            tab.document.cursor_line = line;
-            tab.document.cursor_col = col;
-            tab.document.clear_selection();
-            if line < tab.scroll_offset_lines {
-                tab.scroll_offset_lines = line;
-            } else if line > tab.scroll_offset_lines + 30 {
-                tab.scroll_offset_lines = line.saturating_sub(10);
+            let search_from = stream_offset.saturating_add(window_bytes);
+            let found = search_file_next(&path, &query, opts, search_from)
+                .ok()
+                .flatten()
+                .or_else(|| search_file_next(&path, &query, opts, 0).ok().flatten());
+            if let Some(hit_offset) = found {
+                let win_start = hit_offset.saturating_sub(256);
+                if let Ok((text, actual_offset, total_len)) =
+                    read_text_window(&path, win_start, STREAM_TEXT_WINDOW_BYTES)
+                    && let Some(tab) = self.active_tab_mut()
+                {
+                    let matches = find_matches_ex(&text, &query, opts);
+                    tab.document.text = text;
+                    tab.document.stream_offset = actual_offset;
+                    tab.document.stream_window_bytes = tab.document.text.len();
+                    tab.document.total_file_bytes = total_len;
+                    tab.document.revision = tab.document.revision.wrapping_add(1);
+                    tab.document.search_match_index = 0;
+                    if let Some(hit) = matches.first() {
+                        let line = hit.line.saturating_sub(1);
+                        let col = hit.col.saturating_sub(1);
+                        tab.document.cursor_line = line;
+                        tab.document.cursor_col = col;
+                        tab.scroll_offset_lines = line.saturating_sub(5);
+                    }
+                    tab.document.clear_selection();
+                    self.set_status(format!("Found match at 0x{hit_offset:X}"));
+                    cx.notify();
+                }
+            } else {
+                self.set_status("No more matches in file");
+                cx.notify();
             }
-            cx.notify();
         }
     }
 
@@ -2470,6 +2740,32 @@ impl FilepadApp {
             return;
         }
 
+        // Input-scoped handling: Jump to Offset / %
+        if self.jump_offset_open {
+            match key {
+                "escape" => {
+                    self.jump_offset_open = false;
+                    cx.notify();
+                }
+                "enter" => {
+                    self.commit_jump_offset(cx);
+                }
+                _ => {
+                    if Self::handle_input_key(
+                        &mut self.jump_offset_query,
+                        &mut self.jump_offset_cursor,
+                        key,
+                        ev.keystroke.key_char.as_deref(),
+                        ctrl,
+                        cx,
+                    ) {
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+
         // Input-scoped handling: Find & Replace bar
         if self.find_open {
             match key {
@@ -2527,6 +2823,13 @@ impl FilepadApp {
             return;
         }
 
+        if key == "escape"
+            && self.active_tab().is_some_and(|t| t.document.has_multi_cursor())
+        {
+            self.clear_extra_cursors(cx);
+            return;
+        }
+
         // Document-scoped Ctrl shortcuts
         if ctrl {
             match key {
@@ -2536,6 +2839,10 @@ impl FilepadApp {
                 }
                 "d" => {
                     self.select_next_occurrence(cx);
+                    return;
+                }
+                "l" if shift => {
+                    self.select_all_occurrences(cx);
                     return;
                 }
                 "/" => {
@@ -2729,6 +3036,83 @@ impl FilepadApp {
         true
     }
 
+    fn collect_multi_edit_ranges(doc: &Document) -> Vec<(usize, usize)> {
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        if let Some(((sl, sc), (el, ec))) = doc.selection_range() {
+            ranges.push((
+                Self::line_col_byte_offset(&doc.text, sl, sc),
+                Self::line_col_byte_offset(&doc.text, el, ec),
+            ));
+        } else {
+            let p = Self::line_col_byte_offset(&doc.text, doc.cursor_line, doc.cursor_col);
+            ranges.push((p, p));
+        }
+        for &((sl, sc), (el, ec)) in &doc.extra_selections {
+            let s = Self::line_col_byte_offset(&doc.text, sl, sc);
+            let e = Self::line_col_byte_offset(&doc.text, el, ec);
+            if !ranges.contains(&(s, e)) {
+                ranges.push((s, e));
+            }
+        }
+        for &(l, c) in &doc.extra_cursors {
+            let p = Self::line_col_byte_offset(&doc.text, l, c);
+            let covered = ranges.iter().any(|&(s, e)| s <= p && p <= e);
+            if !covered {
+                ranges.push((p, p));
+            }
+        }
+        ranges.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        ranges
+    }
+
+    fn apply_multi_cursor_replace(doc: &mut Document, ranges: &[(usize, usize)], insert: &str) {
+        let mut new_positions: Vec<usize> = Vec::with_capacity(ranges.len());
+        // Apply edits in descending byte-offset order first.
+        for &(s, e) in ranges {
+            let s = s.min(doc.text.len());
+            let e = e.min(doc.text.len());
+            if s < e {
+                doc.delete_range(s, e);
+            }
+            if !insert.is_empty() {
+                doc.insert_str_at(s, insert);
+            }
+        }
+        // Adjust cursor byte positions forward to account for earlier edits in ascending order.
+        let mut ascending: Vec<(usize, usize)> = ranges
+            .iter()
+            .map(|&(s, e)| (s, e.saturating_sub(s)))
+            .collect();
+        ascending.reverse();
+        let mut running_delta: isize = 0;
+        for (orig_start, removed_len) in ascending {
+            let new_byte =
+                (orig_start as isize + running_delta + insert.len() as isize).max(0) as usize;
+            new_positions.push(new_byte.min(doc.text.len()));
+            running_delta += insert.len() as isize - removed_len as isize;
+        }
+
+        let mut line_cols: Vec<(usize, usize)> = new_positions
+            .into_iter()
+            .map(|b| {
+                let (l, c) = Self::byte_to_line_col(&doc.text, b);
+                (l.saturating_sub(1), c.saturating_sub(1))
+            })
+            .collect();
+        line_cols.dedup();
+        doc.clear_selection();
+        doc.clear_extra_cursors();
+        if let Some((first_l, first_c)) = line_cols.first().copied() {
+            doc.cursor_line = first_l;
+            doc.cursor_col = first_c;
+            for (el, ec) in line_cols.into_iter().skip(1) {
+                if (el, ec) != (first_l, first_c) {
+                    doc.extra_cursors.push((el, ec));
+                }
+            }
+        }
+    }
+
     fn insert_text_at_cursor_kind(
         &mut self,
         insert: &str,
@@ -2738,6 +3122,14 @@ impl FilepadApp {
         self.clear_status();
         if let Some(tab) = self.active_tab_mut() {
             if tab.document.read_only {
+                return;
+            }
+            if tab.document.has_multi_cursor() {
+                let ranges = Self::collect_multi_edit_ranges(&tab.document);
+                tab.document.push_undo_kind(EditKind::Other);
+                Self::apply_multi_cursor_replace(&mut tab.document, &ranges, insert);
+                self.save_active_recovery();
+                cx.notify();
                 return;
             }
             if tab.document.has_selection() {
@@ -2786,6 +3178,36 @@ impl FilepadApp {
         self.clear_status();
         if let Some(tab) = self.active_tab_mut() {
             if tab.document.read_only || tab.document.text.is_empty() {
+                return;
+            }
+            if tab.document.has_multi_cursor() {
+                let raw = Self::collect_multi_edit_ranges(&tab.document);
+                let expanded: Vec<(usize, usize)> = raw
+                    .into_iter()
+                    .map(|(s, e)| {
+                        if s < e {
+                            (s, e)
+                        } else if s == 0 {
+                            (0, 0)
+                        } else if s >= 2
+                            && tab.document.text.as_bytes()[s - 2] == b'\r'
+                            && tab.document.text.as_bytes()[s - 1] == b'\n'
+                        {
+                            (s - 2, s)
+                        } else {
+                            let prev = tab.document.text[..s]
+                                .char_indices()
+                                .last()
+                                .map(|(i, _)| i)
+                                .unwrap_or(0);
+                            (prev, s)
+                        }
+                    })
+                    .collect();
+                tab.document.push_undo_kind(EditKind::Other);
+                Self::apply_multi_cursor_replace(&mut tab.document, &expanded, "");
+                self.save_active_recovery();
+                cx.notify();
                 return;
             }
             if tab.document.has_selection() {
@@ -2847,6 +3269,36 @@ impl FilepadApp {
         self.clear_status();
         if let Some(tab) = self.active_tab_mut() {
             if tab.document.read_only || tab.document.text.is_empty() {
+                return;
+            }
+            if tab.document.has_multi_cursor() {
+                let raw = Self::collect_multi_edit_ranges(&tab.document);
+                let expanded: Vec<(usize, usize)> = raw
+                    .into_iter()
+                    .map(|(s, e)| {
+                        if s < e {
+                            (s, e)
+                        } else if s >= tab.document.text.len() {
+                            (s, s)
+                        } else if s + 1 < tab.document.text.len()
+                            && tab.document.text.as_bytes()[s] == b'\r'
+                            && tab.document.text.as_bytes()[s + 1] == b'\n'
+                        {
+                            (s, s + 2)
+                        } else {
+                            let next = tab.document.text[s..]
+                                .chars()
+                                .next()
+                                .map(|c| s + c.len_utf8())
+                                .unwrap_or(tab.document.text.len());
+                            (s, next)
+                        }
+                    })
+                    .collect();
+                tab.document.push_undo_kind(EditKind::Other);
+                Self::apply_multi_cursor_replace(&mut tab.document, &expanded, "");
+                self.save_active_recovery();
+                cx.notify();
                 return;
             }
             if tab.document.has_selection() {
@@ -2928,8 +3380,10 @@ impl FilepadApp {
         cx: &mut Context<Self>,
     ) {
         self.context_menu = None;
+        self.column_drag_anchor = None;
         self.focus_handle.focus(window, cx);
         if let Some(tab) = self.active_tab_mut() {
+            tab.document.clear_extra_cursors();
             let lines = split_lines_cr_aware(&tab.document.text);
             let target_line = line.min(lines.len().saturating_sub(1));
             let line_text = lines.get(target_line).copied().unwrap_or("");
@@ -2965,6 +3419,85 @@ impl FilepadApp {
         }
     }
 
+    pub fn handle_editor_alt_click(
+        &mut self,
+        line: usize,
+        col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        self.column_drag_anchor = None;
+        self.focus_handle.focus(window, cx);
+        if let Some(tab) = self.active_tab_mut() {
+            let lines = split_lines_cr_aware(&tab.document.text);
+            let target_line = line.min(lines.len().saturating_sub(1));
+            let line_chars = lines.get(target_line).map(|l| l.chars().count()).unwrap_or(0);
+            let target_col = col.min(line_chars);
+            tab.document.toggle_extra_cursor(target_line, target_col);
+            cx.notify();
+        }
+    }
+
+    pub fn handle_editor_column_drag(
+        &mut self,
+        line: usize,
+        col: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let anchor = if let Some(a) = self.column_drag_anchor {
+            a
+        } else if let Some(tab) = self.active_tab() {
+            let a = tab
+                .document
+                .selection_anchor
+                .unwrap_or((tab.document.cursor_line, tab.document.cursor_col));
+            self.column_drag_anchor = Some(a);
+            a
+        } else {
+            return;
+        };
+
+        if let Some(tab) = self.active_tab_mut() {
+            let line_lens: Vec<usize> = split_lines_cr_aware(&tab.document.text)
+                .into_iter()
+                .map(|s| s.chars().count())
+                .collect();
+            let max_line_idx = line_lens.len().saturating_sub(1);
+            let (al, ac) = anchor;
+            let start_line = al.min(line).min(max_line_idx);
+            let end_line = al.max(line).min(max_line_idx);
+            let min_col = ac.min(col);
+            let max_col = ac.max(col);
+
+            tab.document.clear_extra_cursors();
+            let mut primary_set = false;
+            for l in start_line..=end_line {
+                let line_len = line_lens.get(l).copied().unwrap_or(0);
+                let c_start = min_col.min(line_len);
+                let c_end = max_col.min(line_len);
+                if !primary_set && l == line.min(max_line_idx) {
+                    tab.document.selection_anchor = Some((l, c_start));
+                    tab.document.cursor_line = l;
+                    tab.document.cursor_col = c_end;
+                    primary_set = true;
+                } else {
+                    if c_start < c_end {
+                        tab.document.extra_selections.push(((l, c_start), (l, c_end)));
+                    }
+                    tab.document.extra_cursors.push((l, c_end));
+                }
+            }
+            if !primary_set {
+                let l = line.min(max_line_idx);
+                let line_len = line_lens.get(l).copied().unwrap_or(0);
+                tab.document.cursor_line = l;
+                tab.document.cursor_col = max_col.min(line_len);
+            }
+            cx.notify();
+        }
+    }
+
     pub fn handle_editor_mouse_move(
         &mut self,
         line: usize,
@@ -2988,6 +3521,7 @@ impl FilepadApp {
     }
 
     pub fn handle_editor_mouse_up(&mut self, cx: &mut Context<Self>) {
+        self.column_drag_anchor = None;
         if self.is_dragging_selection {
             self.is_dragging_selection = false;
             if let Some(tab) = self.active_tab_mut()
@@ -3127,6 +3661,113 @@ impl FilepadApp {
                                     .on_click(move |_ev, _w, cx| {
                                         e_go.update(cx, |this, cx| {
                                             this.commit_goto_line(cx);
+                                        });
+                                    })
+                                    .child("Go"),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_jump_offset_modal(
+        &self,
+        total_bytes: u64,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let e_close = cx.entity().clone();
+        let e_go = cx.entity().clone();
+        let chars: Vec<char> = self.jump_offset_query.chars().collect();
+        let cur = self.jump_offset_cursor.min(chars.len());
+        let before: String = chars[..cur].iter().collect();
+        let after: String = chars[cur..].iter().collect();
+
+        div()
+            .id("jump-offset-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x00000055))
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(80.0))
+            .on_click(move |_ev, _w, cx| {
+                e_close.update(cx, |this, cx| {
+                    this.jump_offset_open = false;
+                    cx.notify();
+                });
+            })
+            .child(
+                div()
+                    .id("jump-offset-card")
+                    .w(px(380.0))
+                    .rounded(px(8.0))
+                    .bg(theme.bg_elevated)
+                    .border_1()
+                    .border_color(theme.border_focus)
+                    .p(px(12.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .on_click(|_ev, _w, _cx| {})
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.text_primary)
+                                    .child("Jump to Offset / %"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.text_muted)
+                                    .child(format!(
+                                        "0 – {} (e.g. 50%, 0x1A00)",
+                                        Document::format_size(total_bytes as usize)
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .h(px(28.0))
+                                    .px(px(8.0))
+                                    .rounded(px(4.0))
+                                    .bg(theme.bg_input)
+                                    .border_1()
+                                    .border_color(theme.accent)
+                                    .flex()
+                                    .items_center()
+                                    .text_sm()
+                                    .text_color(theme.text_primary)
+                                    .child(before)
+                                    .child(div().w(px(1.5)).h(px(15.0)).bg(theme.accent))
+                                    .child(after),
+                            )
+                            .child(
+                                div()
+                                    .id("jump-offset-go-btn")
+                                    .px(px(10.0))
+                                    .h(px(28.0))
+                                    .rounded(px(4.0))
+                                    .bg(theme.accent)
+                                    .text_color(theme.text_inverse)
+                                    .text_xs()
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .on_click(move |_ev, _w, cx| {
+                                        e_go.update(cx, |this, cx| {
+                                            this.commit_jump_offset(cx);
                                         });
                                     })
                                     .child("Go"),
@@ -3427,6 +4068,12 @@ impl Render for FilepadApp {
                 }),
                 on_stream_next: Box::new(move |_ev, _w, cx| {
                     e_snext.update(cx, |this, cx| this.stream_step(1, cx));
+                }),
+                on_stream_jump: Box::new({
+                    let e_sjmp = cx.entity().clone();
+                    move |_ev, _w, cx| {
+                        e_sjmp.update(cx, |this, cx| this.toggle_jump_offset(cx));
+                    }
                 }),
                 on_mode: Box::new(move |mode, _w, cx| {
                     e_mode.update(cx, |this, cx| this.set_view_mode(mode, cx));
@@ -3781,6 +4428,22 @@ impl Render for FilepadApp {
                                 cx.notify();
                             });
                         })),
+                        on_alt_click: Some({
+                            let e_alt = cx.entity().clone();
+                            Rc::new(move |line, col, w, cx| {
+                                e_alt.update(cx, |this, cx| {
+                                    this.handle_editor_alt_click(line, col, w, cx);
+                                });
+                            })
+                        }),
+                        on_column_drag: Some({
+                            let e_col = cx.entity().clone();
+                            Rc::new(move |line, col, _w, cx| {
+                                e_col.update(cx, |this, cx| {
+                                    this.handle_editor_column_drag(line, col, cx);
+                                });
+                            })
+                        }),
                     },
                 },
             )
@@ -4159,6 +4822,15 @@ impl Render for FilepadApp {
         }
 
         if let Some(overlay) = goto_overlay {
+            root = root.child(overlay);
+        }
+
+        if self.jump_offset_open {
+            let total_bytes = self
+                .active_tab()
+                .map(|t| t.document.byte_len() as u64)
+                .unwrap_or(0);
+            let overlay = self.render_jump_offset_modal(total_bytes, &theme, cx);
             root = root.child(overlay);
         }
 
