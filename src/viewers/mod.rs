@@ -1,4 +1,5 @@
 pub mod cache;
+pub mod diff_view;
 pub mod hex_view;
 pub mod json_view;
 pub mod log_view;
@@ -26,6 +27,8 @@ pub type ViewerJumpAction = Box<dyn Fn(usize, usize, &mut Window, &mut gpui::App
 pub type ViewerDelimiterAction = Box<dyn Fn(Option<char>, &mut Window, &mut gpui::App)>;
 pub type ViewerSortAction = Box<dyn Fn(Option<(usize, bool)>, &mut Window, &mut gpui::App)>;
 pub type ViewerSplitAction = Box<dyn Fn(f32, &mut Window, &mut gpui::App)>;
+pub type ViewerOffsetAction = Box<dyn Fn(usize, &mut Window, &mut gpui::App)>;
+pub type ViewerPageAction = Box<dyn Fn(usize, &mut Window, &mut gpui::App)>;
 
 fn empty_collapsed_set() -> &'static HashSet<String> {
     static EMPTY: OnceLock<HashSet<String>> = OnceLock::new();
@@ -35,11 +38,18 @@ fn empty_collapsed_set() -> &'static HashSet<String> {
 pub struct ViewerState<'a> {
     pub split_ratio: f32,
     pub json_collapsed: &'a HashSet<String>,
+    pub json_query: &'a str,
     pub table_sort: Option<(usize, bool)>,
     pub table_delimiter: Option<char>,
+    pub table_page: usize,
     pub log_query: &'a str,
+    pub log_page: usize,
+    pub log_follow: bool,
+    pub hex_selected_offset: usize,
     pub editor_word_wrap: bool,
     pub editor_font_size: f32,
+    pub editor_tab_size: usize,
+    pub editor_font_family: Option<String>,
 }
 
 impl Default for ViewerState<'static> {
@@ -47,11 +57,18 @@ impl Default for ViewerState<'static> {
         Self {
             split_ratio: 0.5,
             json_collapsed: empty_collapsed_set(),
+            json_query: "",
             table_sort: None,
             table_delimiter: None,
+            table_page: 0,
             log_query: "",
+            log_page: 0,
+            log_follow: false,
+            hex_selected_offset: 0,
             editor_word_wrap: false,
             editor_font_size: 13.5,
+            editor_tab_size: 4,
+            editor_font_family: None,
         }
     }
 }
@@ -60,13 +77,21 @@ pub struct ViewerCallbacks {
     pub on_format_json: ViewerClickAction,
     pub on_minify_json: ViewerClickAction,
     pub on_json_toggle_path: ViewerPathAction,
+    pub on_json_copy_path: ViewerPathAction,
     pub on_jump_to_error: ViewerJumpAction,
     pub on_pretty_format_structured: ViewerClickAction,
     pub on_table_delimiter: ViewerDelimiterAction,
     pub on_table_sort: ViewerSortAction,
+    pub on_table_page: ViewerPageAction,
+    pub on_table_copy_json: ViewerClickAction,
+    pub on_table_copy_markdown: ViewerClickAction,
     pub on_hex_prev: ViewerClickAction,
     pub on_hex_next: ViewerClickAction,
+    pub on_hex_select_offset: ViewerOffsetAction,
     pub on_log_filter: ViewerFilterAction,
+    pub on_log_page: ViewerPageAction,
+    pub on_log_toggle_follow: ViewerClickAction,
+    pub on_open_url: ViewerPathAction,
     pub on_split_ratio: ViewerSplitAction,
     pub editor: TextEditorCallbacks,
 }
@@ -106,10 +131,19 @@ pub fn render_document_view_ex(
     let editor_opts = EditorOptions {
         word_wrap: state.editor_word_wrap,
         font_size: state.editor_font_size,
+        tab_size: state.editor_tab_size,
+        font_family: state.editor_font_family.clone(),
     };
 
     match doc.view_mode {
-        ViewMode::Hex => hex_view::render_hex_view(doc, theme, cb.on_hex_prev, cb.on_hex_next),
+        ViewMode::Hex => hex_view::render_hex_view(
+            doc,
+            theme,
+            state.hex_selected_offset,
+            cb.on_hex_prev,
+            cb.on_hex_next,
+            cb.on_hex_select_offset,
+        ),
         ViewMode::Raw => text_editor::render_text_editor_with_options(
             doc,
             theme,
@@ -146,13 +180,21 @@ pub fn render_document_view_ex(
                 on_format_json: cb.on_format_json,
                 on_minify_json: cb.on_minify_json,
                 on_json_toggle_path: cb.on_json_toggle_path,
+                on_json_copy_path: cb.on_json_copy_path,
                 on_jump_to_error: cb.on_jump_to_error,
                 on_pretty_format_structured: cb.on_pretty_format_structured,
                 on_table_delimiter: cb.on_table_delimiter,
                 on_table_sort: cb.on_table_sort,
+                on_table_page: cb.on_table_page,
+                on_table_copy_json: cb.on_table_copy_json,
+                on_table_copy_markdown: cb.on_table_copy_markdown,
                 on_hex_prev: cb.on_hex_prev,
                 on_hex_next: cb.on_hex_next,
+                on_hex_select_offset: cb.on_hex_select_offset,
                 on_log_filter: cb.on_log_filter,
+                on_log_page: cb.on_log_page,
+                on_log_toggle_follow: cb.on_log_toggle_follow,
+                on_open_url: cb.on_open_url,
                 on_split_ratio: Box::new(|_, _, _| {}),
                 editor: cb.editor,
             };
@@ -200,15 +242,22 @@ fn render_preview(
     cb: ViewerCallbacks,
 ) -> AnyElement {
     match doc.kind {
-        FileKind::Markdown => markdown_view::render_markdown_view(doc, cache.get_markdown(doc), theme),
+        FileKind::Markdown => markdown_view::render_markdown_view(
+            doc,
+            cache.get_markdown(doc),
+            theme,
+            cb.on_open_url,
+        ),
         FileKind::Json => json_view::render_json_view(
             doc,
             cache.get_json(doc),
             theme,
             state.json_collapsed,
+            state.json_query,
             cb.on_format_json,
             cb.on_minify_json,
             cb.on_json_toggle_path,
+            cb.on_json_copy_path,
             cb.on_jump_to_error,
         ),
         FileKind::Yaml | FileKind::Toml | FileKind::Xml => structured_view::render_structured_view(
@@ -224,17 +273,33 @@ fn render_preview(
             theme,
             state.table_delimiter,
             state.table_sort,
+            state.table_page,
             cb.on_table_delimiter,
             cb.on_table_sort,
+            cb.on_table_page,
+            cb.on_table_copy_json,
+            cb.on_table_copy_markdown,
         ),
         FileKind::Log => log_view::render_log_view(
             doc,
             cache.get_log(doc),
             theme,
             state.log_query,
+            state.log_page,
+            state.log_follow,
             cb.on_log_filter,
+            cb.on_log_page,
+            cb.on_log_toggle_follow,
         ),
-        FileKind::Binary => hex_view::render_hex_view(doc, theme, cb.on_hex_prev, cb.on_hex_next),
+        FileKind::Diff => diff_view::render_diff_view(doc, theme),
+        FileKind::Binary => hex_view::render_hex_view(
+            doc,
+            theme,
+            state.hex_selected_offset,
+            cb.on_hex_prev,
+            cb.on_hex_next,
+            cb.on_hex_select_offset,
+        ),
         FileKind::PlainText | FileKind::Code(_) => div()
             .flex()
             .items_center()

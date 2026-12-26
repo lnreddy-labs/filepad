@@ -170,12 +170,181 @@ pub fn parse_tsv(text: &str) -> TableData {
     parse_table(text, Some('\t'), 5_000)
 }
 
+/// Parse a specific 0-based page of CSV/TSV data rows while still counting `total_rows`
+/// and `ragged_rows` across the entire file.
+pub fn parse_table_page(
+    text: &str,
+    delimiter: Option<char>,
+    page: usize,
+    rows_per_page: usize,
+) -> TableData {
+    let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let delim = delimiter.unwrap_or_else(|| sniff_delimiter(clean));
+    let rpp = rows_per_page.max(1);
+    let skip_rows = page.saturating_mul(rpp);
+
+    if clean.trim().is_empty() {
+        return TableData {
+            delimiter: delim,
+            headers: Vec::new(),
+            rows: Vec::new(),
+            total_rows: 0,
+            ragged_rows: 0,
+            truncated: false,
+            stats: Vec::new(),
+        };
+    }
+
+    let mut headers = Vec::new();
+    let mut has_headers = false;
+    let mut header_len = 0usize;
+    let mut rows = Vec::new();
+    let mut total_rows = 0usize;
+    let mut ragged_rows = 0usize;
+    let mut max_cols = 0usize;
+    let mut truncated = false;
+
+    parse_records_streaming_paged(
+        clean,
+        delim,
+        skip_rows,
+        rpp,
+        &mut headers,
+        &mut has_headers,
+        &mut header_len,
+        &mut rows,
+        &mut total_rows,
+        &mut ragged_rows,
+        &mut max_cols,
+        &mut truncated,
+    );
+
+    if !has_headers {
+        return TableData {
+            delimiter: delim,
+            headers: Vec::new(),
+            rows: Vec::new(),
+            total_rows: 0,
+            ragged_rows: 0,
+            truncated: false,
+            stats: Vec::new(),
+        };
+    }
+
+    while headers.len() < max_cols {
+        headers.push(format!("Column {}", headers.len() + 1));
+    }
+    for row in &mut rows {
+        row.resize(max_cols, String::new());
+    }
+
+    let stats = compute_column_stats(&headers, &rows);
+    let is_truncated = total_rows > rows.len();
+
+    TableData {
+        delimiter: delim,
+        headers,
+        rows,
+        total_rows,
+        ragged_rows,
+        truncated: is_truncated,
+        stats,
+    }
+}
+
+/// Export a parsed table as a pretty-printed JSON array of objects keyed by header name.
+pub fn table_to_json(table: &TableData) -> String {
+    let items: Vec<serde_json::Value> = table
+        .rows
+        .iter()
+        .map(|row| {
+            let mut obj = serde_json::Map::with_capacity(table.headers.len());
+            for (idx, header) in table.headers.iter().enumerate() {
+                let val = row.get(idx).cloned().unwrap_or_default();
+                obj.insert(header.clone(), serde_json::Value::String(val));
+            }
+            serde_json::Value::Object(obj)
+        })
+        .collect();
+    serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
+}
+
+/// Export a parsed table as a GitHub-flavored Markdown table string.
+pub fn table_to_markdown(table: &TableData) -> String {
+    if table.headers.is_empty() {
+        return String::new();
+    }
+    let escape_cell = |cell: &str| {
+        cell.replace("\r\n", " ")
+            .replace(['\n', '\r'], " ")
+            .replace('|', "\\|")
+    };
+
+    let mut out = String::new();
+    out.push('|');
+    for header in &table.headers {
+        out.push(' ');
+        out.push_str(&escape_cell(header));
+        out.push_str(" |");
+    }
+    out.push('\n');
+
+    out.push('|');
+    for _ in &table.headers {
+        out.push_str(" --- |");
+    }
+    out.push('\n');
+
+    for row in &table.rows {
+        out.push('|');
+        for idx in 0..table.headers.len() {
+            let cell = row.get(idx).map(String::as_str).unwrap_or("");
+            out.push(' ');
+            out.push_str(&escape_cell(cell));
+            out.push_str(" |");
+        }
+        out.push('\n');
+    }
+
+    out
+}
+
 /// Streaming CSV/TSV record parser that only materializes `headers` plus up to `max_rows` data
 /// rows in memory while still accurately counting `total_rows`, `ragged_rows`, and `max_cols`.
 #[allow(clippy::too_many_arguments)]
 fn parse_records_streaming(
     text: &str,
     delim: char,
+    max_rows: usize,
+    headers: &mut Vec<String>,
+    has_headers: &mut bool,
+    header_len: &mut usize,
+    rows: &mut Vec<Vec<String>>,
+    total_rows: &mut usize,
+    ragged_rows: &mut usize,
+    max_cols: &mut usize,
+    truncated: &mut bool,
+) {
+    parse_records_streaming_paged(
+        text,
+        delim,
+        0,
+        max_rows,
+        headers,
+        has_headers,
+        header_len,
+        rows,
+        total_rows,
+        ragged_rows,
+        max_cols,
+        truncated,
+    );
+}
+#[allow(clippy::too_many_arguments)]
+fn parse_records_streaming_paged(
+    text: &str,
+    delim: char,
+    skip_rows: usize,
     max_rows: usize,
     headers: &mut Vec<String>,
     has_headers: &mut bool,
@@ -214,8 +383,9 @@ fn parse_records_streaming(
             *header_len = headers.len();
             *max_cols = *header_len;
             *has_headers = true;
-            *capturing = rows.len() < max_rows;
+            *capturing = skip_rows == 0 && rows.len() < max_rows;
         } else {
+            let row_index = *total_rows;
             *total_rows += 1;
             if *row_cols != *header_len {
                 *ragged_rows += 1;
@@ -226,12 +396,15 @@ fn parse_records_streaming(
             if *capturing {
                 row.push(std::mem::take(field));
                 rows.push(std::mem::take(row));
-                *capturing = rows.len() < max_rows;
             } else {
                 field.clear();
                 row.clear();
-                *truncated = true;
+                if row_index >= skip_rows {
+                    *truncated = true;
+                }
             }
+            let next_row_index = row_index + 1;
+            *capturing = next_row_index >= skip_rows && rows.len() < max_rows;
         }
         *row_cols = 0;
     };
@@ -436,5 +609,30 @@ mod tests {
         assert!(table.headers.is_empty());
         assert!(table.rows.is_empty());
         assert_eq!(table.total_rows, 0);
+    }
+
+    #[test]
+    fn paginates_and_exports_json_and_markdown() {
+        let csv = "name,role\nAlice,eng\nBob,pm\nCarol,qa\nDave,ops\n";
+        let p0 = parse_table_page(csv, Some(','), 0, 2);
+        assert_eq!(p0.total_rows, 4);
+        assert!(p0.truncated);
+        assert_eq!(p0.rows.len(), 2);
+        assert_eq!(p0.rows[0][0], "Alice");
+
+        let p1 = parse_table_page(csv, Some(','), 1, 2);
+        assert_eq!(p1.total_rows, 4);
+        assert_eq!(p1.rows.len(), 2);
+        assert_eq!(p1.rows[0][0], "Carol");
+        assert_eq!(p1.rows[1][0], "Dave");
+
+        let json = table_to_json(&p0);
+        assert!(json.contains("\"name\": \"Alice\""));
+        assert!(json.contains("\"role\": \"pm\""));
+
+        let md = table_to_markdown(&p0);
+        assert!(md.contains("| name | role |"));
+        assert!(md.contains("| --- | --- |"));
+        assert!(md.contains("| Alice | eng |"));
     }
 }

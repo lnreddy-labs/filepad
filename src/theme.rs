@@ -202,6 +202,7 @@ impl Theme {
             FileKind::Json => self.warning,
             FileKind::Csv | FileKind::Tsv => self.success,
             FileKind::Yaml | FileKind::Toml | FileKind::Xml => self.syn_keyword,
+            FileKind::Diff => self.info,
             FileKind::Log => self.error,
             FileKind::Binary => self.text_muted,
             FileKind::Code(_) => self.syn_type,

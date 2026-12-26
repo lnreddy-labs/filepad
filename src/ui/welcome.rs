@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub fn render_welcome<FNew, FOpen, FRecent>(
     theme: &Theme,
     recent_files: &[PathBuf],
+    recovered_count: usize,
     on_new: FNew,
     on_open: FOpen,
     on_open_recent: FRecent,
@@ -123,6 +124,26 @@ where
                         .child("New File"),
                 ),
         );
+
+    if recovered_count > 0 {
+        let label = if recovered_count == 1 {
+            "1 unsaved buffer recovered from last session.".to_string()
+        } else {
+            format!("{recovered_count} unsaved buffers recovered from last session.")
+        };
+        root = root.child(
+            div()
+                .px(px(10.0))
+                .py(px(4.0))
+                .rounded(px(4.0))
+                .bg(theme.bg_elevated)
+                .border_1()
+                .border_color(theme.warning)
+                .text_xs()
+                .text_color(theme.warning)
+                .child(SharedString::from(label)),
+        );
+    }
 
     if !recent_files.is_empty() {
         let on_open_recent = std::rc::Rc::new(on_open_recent);

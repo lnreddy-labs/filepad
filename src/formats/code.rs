@@ -30,11 +30,22 @@ pub fn tokenize_text(text: &str, lang: &str) -> Vec<Vec<Token>> {
 /// Concatenating `token.text` across the returned `Vec` always reproduces `line` exactly.
 pub fn tokenize_line(line: &str, lang: &str) -> Vec<Token> {
     let lower = lang.to_ascii_lowercase();
+    if matches!(lower.as_str(), "diff" | "patch") {
+        return tokenize_diff_line(line);
+    }
     let style = LangStyle::from_lang(&lower);
     let mut tokens = Vec::new();
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
+
+    if style.is_ini {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
+            push_token(&mut tokens, TokenKind::Attribute, line);
+            return tokens;
+        }
+    }
 
     while i < len {
         let ch = match line[i..].chars().next() {
@@ -53,6 +64,10 @@ pub fn tokenize_line(line: &str, lang: &str) -> Vec<Token> {
                 push_token(&mut tokens, TokenKind::Attribute, &line[i..]);
                 break;
             }
+            push_token(&mut tokens, TokenKind::Comment, &line[i..]);
+            break;
+        }
+        if style.semi_comment && ch == ';' && line[..i].trim().is_empty() {
             push_token(&mut tokens, TokenKind::Comment, &line[i..]);
             break;
         }
@@ -126,11 +141,13 @@ pub fn tokenize_line(line: &str, lang: &str) -> Vec<Token> {
 struct LangStyle {
     slash_comment: bool,
     hash_comment: bool,
+    semi_comment: bool,
     dash_comment: bool,
     single_quote_string: bool,
     is_rust: bool,
     is_xml: bool,
     is_kv_config: bool,
+    is_ini: bool,
     keywords: &'static [&'static str],
     types: &'static [&'static str],
 }
@@ -141,11 +158,13 @@ impl LangStyle {
             "rust" | "rs" => Self {
                 slash_comment: true,
                 hash_comment: true,
+                semi_comment: false,
                 dash_comment: false,
                 single_quote_string: false,
                 is_rust: true,
                 is_xml: false,
                 is_kv_config: false,
+                is_ini: false,
                 keywords: &[
                     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else",
                     "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match",
@@ -162,11 +181,13 @@ impl LangStyle {
             "javascript" | "js" | "typescript" | "ts" => Self {
                 slash_comment: true,
                 hash_comment: false,
+                semi_comment: false,
                 dash_comment: false,
                 single_quote_string: true,
                 is_rust: false,
                 is_xml: false,
                 is_kv_config: false,
+                is_ini: false,
                 keywords: &[
                     "async", "await", "break", "case", "catch", "class", "const", "continue",
                     "default", "delete", "do", "else", "export", "extends", "finally", "for",
@@ -182,11 +203,13 @@ impl LangStyle {
             "python" | "py" => Self {
                 slash_comment: false,
                 hash_comment: true,
+                semi_comment: false,
                 dash_comment: false,
                 single_quote_string: true,
                 is_rust: false,
                 is_xml: false,
                 is_kv_config: false,
+                is_ini: false,
                 keywords: &[
                     "and", "as", "assert", "async", "await", "break", "class", "continue", "def",
                     "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
@@ -198,11 +221,13 @@ impl LangStyle {
             "sql" => Self {
                 slash_comment: false,
                 hash_comment: false,
+                semi_comment: false,
                 dash_comment: true,
                 single_quote_string: true,
                 is_rust: false,
                 is_xml: false,
                 is_kv_config: false,
+                is_ini: false,
                 keywords: &[
                     "SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
                     "DELETE", "CREATE", "TABLE", "DROP", "ALTER", "JOIN", "INNER", "LEFT", "RIGHT",
@@ -218,11 +243,13 @@ impl LangStyle {
             "shell" | "bash" | "sh" | "powershell" | "ps1" => Self {
                 slash_comment: false,
                 hash_comment: true,
+                semi_comment: false,
                 dash_comment: false,
                 single_quote_string: true,
                 is_rust: false,
                 is_xml: false,
                 is_kv_config: false,
+                is_ini: false,
                 keywords: &[
                     "if", "then", "else", "elif", "fi", "for", "while", "do", "done", "case",
                     "esac", "function", "return", "export", "local", "echo", "cd", "exit", "in",
@@ -230,36 +257,55 @@ impl LangStyle {
                 ],
                 types: &[],
             },
-            "toml" | "yaml" | "yml" => Self {
+            "ini" | "env" | "cfg" | "conf" | "properties" => Self {
                 slash_comment: false,
                 hash_comment: true,
+                semi_comment: true,
                 dash_comment: false,
                 single_quote_string: true,
                 is_rust: false,
                 is_xml: false,
                 is_kv_config: true,
+                is_ini: true,
+                keywords: &[],
+                types: &[],
+            },
+            "toml" | "yaml" | "yml" => Self {
+                slash_comment: false,
+                hash_comment: true,
+                semi_comment: false,
+                dash_comment: false,
+                single_quote_string: true,
+                is_rust: false,
+                is_xml: false,
+                is_kv_config: true,
+                is_ini: false,
                 keywords: &[],
                 types: &[],
             },
             "xml" | "html" | "htm" | "svg" => Self {
                 slash_comment: false,
                 hash_comment: false,
+                semi_comment: false,
                 dash_comment: false,
                 single_quote_string: true,
                 is_rust: false,
                 is_xml: true,
                 is_kv_config: false,
+                is_ini: false,
                 keywords: &[],
                 types: &[],
             },
             "go" | "java" | "c" | "c++" | "cpp" | "c#" | "cs" => Self {
                 slash_comment: true,
                 hash_comment: false,
+                semi_comment: false,
                 dash_comment: false,
                 single_quote_string: true,
                 is_rust: false,
                 is_xml: false,
                 is_kv_config: false,
+                is_ini: false,
                 keywords: &[
                     "if", "else", "for", "while", "do", "switch", "case", "default", "break",
                     "continue", "return", "func", "function", "class", "struct", "enum", "public",
@@ -274,16 +320,43 @@ impl LangStyle {
             _ => Self {
                 slash_comment: true,
                 hash_comment: true,
+                semi_comment: false,
                 dash_comment: false,
                 single_quote_string: true,
                 is_rust: false,
                 is_xml: false,
                 is_kv_config: false,
+                is_ini: false,
                 keywords: &[],
                 types: &[],
             },
         }
     }
+}
+
+fn tokenize_diff_line(line: &str) -> Vec<Token> {
+    if line.is_empty() {
+        return Vec::new();
+    }
+    let kind = if line.starts_with("diff --git")
+        || line.starts_with("index ")
+        || line.starts_with("---")
+        || line.starts_with("+++")
+    {
+        TokenKind::Keyword
+    } else if line.starts_with("@@") {
+        TokenKind::Attribute
+    } else if line.starts_with('+') {
+        TokenKind::String
+    } else if line.starts_with('-') {
+        TokenKind::Operator
+    } else {
+        TokenKind::Plain
+    };
+    vec![Token {
+        kind,
+        text: line.to_string(),
+    }]
 }
 
 fn classify_word(word: &str, style: &LangStyle, after_trimmed: &str) -> TokenKind {
@@ -401,5 +474,24 @@ mod tests {
         assert!(tokens.iter().any(|t| t.kind == TokenKind::Key && t.text == "name"));
         assert!(tokens.iter().any(|t| t.kind == TokenKind::String));
         assert!(tokens.iter().any(|t| t.kind == TokenKind::Comment));
+    }
+
+    #[test]
+    fn highlights_ini_and_diff_lines() {
+        let sec = tokenize_line("[server]", "ini");
+        assert_eq!(sec.len(), 1);
+        assert_eq!(sec[0].kind, TokenKind::Attribute);
+
+        let semi = tokenize_line("; comment", "ini");
+        assert_eq!(semi[0].kind, TokenKind::Comment);
+
+        let kv = tokenize_line("host = localhost # local", "ini");
+        assert!(kv.iter().any(|t| t.kind == TokenKind::Key && t.text == "host"));
+        assert!(kv.iter().any(|t| t.kind == TokenKind::Comment));
+
+        assert_eq!(tokenize_line("diff --git a/x b/x", "diff")[0].kind, TokenKind::Keyword);
+        assert_eq!(tokenize_line("@@ -1,2 +1,3 @@", "diff")[0].kind, TokenKind::Attribute);
+        assert_eq!(tokenize_line("+added", "diff")[0].kind, TokenKind::String);
+        assert_eq!(tokenize_line("-removed", "diff")[0].kind, TokenKind::Operator);
     }
 }

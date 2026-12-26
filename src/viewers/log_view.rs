@@ -1,7 +1,7 @@
 use crate::document::Document;
 use crate::formats::{LogLevel, ParsedLog, filter_log_lines, parse_log};
 use crate::theme::Theme;
-use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use std::borrow::Cow;
 
 const MAX_LOG_LINES: usize = 500;
@@ -49,17 +49,25 @@ fn render_log_text(
         .into_any_element()
 }
 
-pub fn render_log_view<FFilter>(
+#[allow(clippy::too_many_arguments)]
+pub fn render_log_view<FFilter, FPage, FFollow>(
     doc: &Document,
     cached: Option<&ParsedLog>,
     theme: &Theme,
     log_query: &str,
+    log_page: usize,
+    log_follow: bool,
     on_filter: FFilter,
+    on_page: FPage,
+    on_toggle_follow: FFollow,
 ) -> AnyElement
 where
     FFilter: Fn(Option<String>, &mut gpui::Window, &mut gpui::App) + 'static,
+    FPage: Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static,
+    FFollow: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 {
     let on_filter = std::rc::Rc::new(on_filter);
+    let on_page = std::rc::Rc::new(on_page);
     let parsed: Cow<'_, ParsedLog> = match cached {
         Some(p) => Cow::Borrowed(p),
         None => Cow::Owned(parse_log(&doc.text)),
@@ -76,22 +84,29 @@ where
         ("TRACE", Some("TRACE"), s.trace, theme.log_trace),
     ];
 
-    let mut bar = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .px(px(12.0))
-        .py(px(6.0))
-        .bg(theme.bg_elevated)
-        .border_b_1()
-        .border_color(theme.border_subtle);
+    let query_lower = log_query.trim().to_ascii_lowercase();
+    let filtered: Vec<_> = filter_log_lines(&parsed, active_filter)
+        .into_iter()
+        .filter(|line| {
+            query_lower.is_empty() || line.text.to_ascii_lowercase().contains(&query_lower)
+        })
+        .collect();
+    let total_filtered = filtered.len();
+    let total_pages = total_filtered.div_ceil(MAX_LOG_LINES).max(1);
+    let current_page = if log_follow {
+        total_pages.saturating_sub(1)
+    } else {
+        log_page.min(total_pages.saturating_sub(1))
+    };
+    let start_idx = current_page * MAX_LOG_LINES;
+    let end_idx = (start_idx + MAX_LOG_LINES).min(total_filtered);
 
+    let mut chips_group = div().flex().flex_row().flex_wrap().items_center().gap(px(6.0));
     for (label, value, count, color) in chips {
         let is_selected = active_filter == value;
         let on_f = on_filter.clone();
         let next_val = value.map(ToOwned::to_owned);
-        bar = bar.child(
+        chips_group = chips_group.child(
             div()
                 .id(SharedString::from(format!("log-chip-{label}")))
                 .px(px(8.0))
@@ -118,11 +133,10 @@ where
         );
     }
 
-    let query_lower = log_query.trim().to_ascii_lowercase();
     if !query_lower.is_empty() {
-        bar = bar.child(
+        chips_group = chips_group.child(
             div()
-                .ml(px(8.0))
+                .ml(px(4.0))
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(4.0))
@@ -135,14 +149,116 @@ where
         );
     }
 
-    let filtered: Vec<_> = filter_log_lines(&parsed, active_filter)
-        .into_iter()
-        .filter(|line| {
-            query_lower.is_empty() || line.text.to_ascii_lowercase().contains(&query_lower)
+    let follow_chip = div()
+        .id("log-follow-toggle")
+        .px(px(8.0))
+        .py(px(3.0))
+        .rounded(px(10.0))
+        .text_xs()
+        .border_1()
+        .border_color(if log_follow {
+            theme.accent
+        } else {
+            theme.border_subtle
         })
-        .collect();
-    let total_filtered = filtered.len();
-    let truncated = total_filtered > MAX_LOG_LINES;
+        .bg(if log_follow {
+            theme.bg_badge
+        } else {
+            theme.bg_input
+        })
+        .text_color(if log_follow {
+            theme.text_accent
+        } else {
+            theme.text_secondary
+        })
+        .cursor_pointer()
+        .on_click(on_toggle_follow)
+        .child(if log_follow { "● Follow" } else { "Follow" });
+
+    let mut right_group = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .flex_shrink_0()
+        .child(follow_chip);
+
+    if total_pages > 1 {
+        let can_prev = current_page > 0;
+        let can_next = current_page + 1 < total_pages;
+
+        let mut prev_btn = div()
+            .id("log-page-prev")
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(4.0))
+            .text_xs()
+            .bg(if can_prev { theme.bg_input } else { theme.bg_elevated })
+            .border_1()
+            .border_color(theme.border_subtle)
+            .text_color(if can_prev { theme.text_primary } else { theme.text_muted })
+            .child("Prev");
+        if can_prev {
+            let on_p = on_page.clone();
+            let target = current_page.saturating_sub(1);
+            prev_btn = prev_btn
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.border_focus))
+                .on_click(move |_ev, window, cx| {
+                    on_p(target, window, cx);
+                });
+        }
+
+        let mut next_btn = div()
+            .id("log-page-next")
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(4.0))
+            .text_xs()
+            .bg(if can_next { theme.bg_input } else { theme.bg_elevated })
+            .border_1()
+            .border_color(theme.border_subtle)
+            .text_color(if can_next { theme.text_primary } else { theme.text_muted })
+            .child("Next");
+        if can_next {
+            let on_p = on_page.clone();
+            let target = current_page + 1;
+            next_btn = next_btn
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.border_focus))
+                .on_click(move |_ev, window, cx| {
+                    on_p(target, window, cx);
+                });
+        }
+
+        right_group = right_group
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(format!(
+                        "Page {} / {}",
+                        current_page + 1,
+                        total_pages
+                    ))),
+            )
+            .child(prev_btn)
+            .child(next_btn);
+    }
+
+    let bar = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(10.0))
+        .px(px(12.0))
+        .py(px(6.0))
+        .bg(theme.bg_elevated)
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .child(chips_group)
+        .child(right_group);
 
     let mut body = div()
         .flex()
@@ -152,7 +268,7 @@ where
         .gap(px(1.0))
         .font_family("Consolas");
 
-    for line in filtered.into_iter().take(MAX_LOG_LINES) {
+    for line in filtered.into_iter().skip(start_idx).take(MAX_LOG_LINES) {
         let color = match line.level {
             LogLevel::Error => theme.log_error,
             LogLevel::Warn => theme.log_warn,
@@ -196,7 +312,7 @@ where
         );
     }
 
-    if truncated {
+    if total_pages > 1 {
         body = body.child(
             div()
                 .mt(px(8.0))
@@ -205,7 +321,10 @@ where
                 .text_xs()
                 .text_color(theme.text_muted)
                 .child(SharedString::from(format!(
-                    "Showing first {MAX_LOG_LINES} of {total_filtered} matching lines — narrow the filter or switch to Raw."
+                    "Showing lines {}–{} of {total_filtered} matching lines{}",
+                    start_idx + 1,
+                    end_idx,
+                    if log_follow { " (tailing latest)" } else { "" }
                 ))),
         );
     }

@@ -116,6 +116,98 @@ pub fn format_hex_dump(bytes: &[u8], max_bytes: usize) -> String {
     out
 }
 
+/// Interpreted values for a byte offset in a binary buffer.
+#[derive(Debug, Clone, Default)]
+pub struct ByteInspection {
+    pub offset: usize,
+    pub u8_val: u8,
+    pub i8_val: i8,
+    pub u16_le: Option<u16>,
+    pub u16_be: Option<u16>,
+    pub u32_le: Option<u32>,
+    pub u32_be: Option<u32>,
+    pub f32_le: Option<f32>,
+    pub ascii_char: char,
+}
+
+/// Inspect integer/float/ASCII interpretations starting at `offset`.
+/// Returns `None` if `offset` is out of bounds.
+pub fn inspect_bytes_at(bytes: &[u8], offset: usize) -> Option<ByteInspection> {
+    let &u8_val = bytes.get(offset)?;
+    let ascii_char = if (0x20..=0x7E).contains(&u8_val) {
+        u8_val as char
+    } else {
+        '.'
+    };
+
+    let (u16_le, u16_be) = if let Some(chunk) = bytes.get(offset..offset + 2) {
+        let arr: [u8; 2] = [chunk[0], chunk[1]];
+        (Some(u16::from_le_bytes(arr)), Some(u16::from_be_bytes(arr)))
+    } else {
+        (None, None)
+    };
+
+    let (u32_le, u32_be, f32_le) = if let Some(chunk) = bytes.get(offset..offset + 4) {
+        let arr: [u8; 4] = [chunk[0], chunk[1], chunk[2], chunk[3]];
+        (
+            Some(u32::from_le_bytes(arr)),
+            Some(u32::from_be_bytes(arr)),
+            Some(f32::from_le_bytes(arr)),
+        )
+    } else {
+        (None, None, None)
+    };
+
+    Some(ByteInspection {
+        offset,
+        u8_val,
+        i8_val: u8_val as i8,
+        u16_le,
+        u16_be,
+        u32_le,
+        u32_be,
+        f32_le,
+        ascii_char,
+    })
+}
+
+/// Search `bytes` for either a space-separated hex byte sequence (e.g. `"DE AD BE EF"`)
+/// or an ASCII/UTF-8 substring. Returns the byte offset of the first match.
+pub fn find_hex_or_ascii(bytes: &[u8], query: &str) -> Option<usize> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() || bytes.is_empty() {
+        return None;
+    }
+
+    let needle = parse_hex_pattern(trimmed).unwrap_or_else(|| query.as_bytes().to_vec());
+    if needle.is_empty() || needle.len() > bytes.len() {
+        return None;
+    }
+
+    bytes
+        .windows(needle.len())
+        .position(|window| window == needle.as_slice())
+}
+
+fn parse_hex_pattern(trimmed: &str) -> Option<Vec<u8>> {
+    let parts: Vec<&str> = trimmed.split_whitespace().collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(parts.len());
+    for part in parts {
+        let hex = part
+            .strip_prefix("0x")
+            .or_else(|| part.strip_prefix("0X"))
+            .unwrap_or(part);
+        if hex.len() != 2 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        out.push(u8::from_str_radix(hex, 16).ok()?);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +240,29 @@ mod tests {
         assert!(dump.contains("00000000"));
         assert!(dump.contains("48 69 00 FF 21"));
         assert!(dump.contains("|Hi..!|"));
+    }
+
+    #[test]
+    fn inspects_bytes_and_finds_hex_or_ascii() {
+        let data = [0x01u8, 0x02, 0xDE, 0xAD, 0xBE, 0xEF, b'H', b'i'];
+        let info = inspect_bytes_at(&data, 2).unwrap();
+        assert_eq!(info.offset, 2);
+        assert_eq!(info.u8_val, 0xDE);
+        assert_eq!(info.u16_be, Some(0xDEAD));
+        assert_eq!(info.u16_le, Some(0xADDE));
+        assert_eq!(info.u32_be, Some(0xDEADBEEF));
+        assert_eq!(info.u32_le, Some(0xEFBEADDE));
+        assert!(info.f32_le.is_some());
+        assert_eq!(info.ascii_char, '.');
+
+        let tail = inspect_bytes_at(&data, 7).unwrap();
+        assert_eq!(tail.u16_le, None);
+        assert_eq!(tail.u32_le, None);
+        assert_eq!(tail.ascii_char, 'i');
+        assert!(inspect_bytes_at(&data, 8).is_none());
+
+        assert_eq!(find_hex_or_ascii(&data, "DE AD BE EF"), Some(2));
+        assert_eq!(find_hex_or_ascii(&data, "Hi"), Some(6));
+        assert_eq!(find_hex_or_ascii(&data, "FF FF"), None);
     }
 }

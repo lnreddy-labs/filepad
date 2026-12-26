@@ -1,18 +1,45 @@
 use crate::document::Document;
-use crate::formats::{DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE, format_hex_page};
+use crate::formats::{DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE, format_hex_page, inspect_bytes_at};
 use crate::theme::Theme;
 use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use std::rc::Rc;
 
-pub fn render_hex_view<FPrev, FNext>(
+fn inspector_cell(label: &str, value: String, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(1.0))
+        .min_w(px(76.0))
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.text_muted)
+                .child(SharedString::from(label.to_string())),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_family("Consolas")
+                .text_color(theme.text_primary)
+                .child(SharedString::from(value)),
+        )
+        .into_any_element()
+}
+
+pub fn render_hex_view<FPrev, FNext, FOffset>(
     doc: &Document,
     theme: &Theme,
+    selected_offset: usize,
     on_prev_page: FPrev,
     on_next_page: FNext,
+    on_select_offset: FOffset,
 ) -> AnyElement
 where
     FPrev: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     FNext: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    FOffset: Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static,
 {
+    let on_select_offset = Rc::new(on_select_offset);
     let bytes: &[u8] = if doc.kind.is_binary() {
         &doc.raw_bytes
     } else {
@@ -122,7 +149,7 @@ where
         .gap(px(2.0))
         .font_family("Consolas");
 
-    for row in page.rows {
+    for (r_idx, row) in page.rows.iter().enumerate() {
         let mut hex_str = String::with_capacity(row.hex_bytes.len() * 3 + 2);
         for (i, byte_hex) in row.hex_bytes.iter().enumerate() {
             if i == 8 {
@@ -131,32 +158,115 @@ where
             hex_str.push_str(byte_hex);
             hex_str.push(' ');
         }
+        let row_end = row.offset + row.hex_bytes.len();
+        let is_selected = selected_offset >= row.offset && selected_offset < row_end;
+        let click_offset = row.offset;
+        let on_off = on_select_offset.clone();
+
         rows = rows.child(
             div()
+                .id(SharedString::from(format!("hex-row-{r_idx}")))
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(16.0))
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(3.0))
                 .text_xs()
+                .bg(if is_selected {
+                    theme.bg_selection
+                } else {
+                    theme.bg_surface
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.hover_bg))
+                .on_click(move |_ev, window, cx| {
+                    on_off(click_offset, window, cx);
+                })
                 .child(
                     div()
                         .w(px(76.0))
+                        .flex_shrink_0()
                         .text_color(theme.text_muted)
                         .child(SharedString::from(format!("{:08X}", row.offset))),
                 )
                 .child(
                     div()
                         .w(px(410.0))
+                        .flex_shrink_0()
                         .text_color(theme.syn_number)
                         .child(SharedString::from(hex_str)),
                 )
                 .child(
                     div()
                         .text_color(theme.syn_string)
-                        .child(SharedString::from(row.ascii)),
+                        .child(SharedString::from(row.ascii.clone())),
                 ),
         );
     }
+
+    let inspector = match inspect_bytes_at(bytes, selected_offset) {
+        Some(info) => div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(14.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .bg(theme.bg_elevated)
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .child(inspector_cell(
+                "Offset",
+                format!("0x{:08X} ({})", info.offset, info.offset),
+                theme,
+            ))
+            .child(inspector_cell("u8", info.u8_val.to_string(), theme))
+            .child(inspector_cell("i8", info.i8_val.to_string(), theme))
+            .child(inspector_cell(
+                "u16 LE",
+                info.u16_le.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                theme,
+            ))
+            .child(inspector_cell(
+                "u16 BE",
+                info.u16_be.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                theme,
+            ))
+            .child(inspector_cell(
+                "u32 LE",
+                info.u32_le.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                theme,
+            ))
+            .child(inspector_cell(
+                "u32 BE",
+                info.u32_be.map(|v| v.to_string()).unwrap_or_else(|| "—".into()),
+                theme,
+            ))
+            .child(inspector_cell(
+                "f32 LE",
+                info.f32_le
+                    .map(|v| format!("{v:.4}"))
+                    .unwrap_or_else(|| "—".into()),
+                theme,
+            ))
+            .child(inspector_cell(
+                "ASCII",
+                format!("'{}'", info.ascii_char),
+                theme,
+            )),
+        None => div()
+            .px(px(12.0))
+            .py(px(8.0))
+            .bg(theme.bg_elevated)
+            .border_t_1()
+            .border_color(theme.border_subtle)
+            .text_xs()
+            .text_color(theme.text_muted)
+            .child("Byte Inspector: no byte selected"),
+    };
 
     div()
         .flex()
@@ -171,7 +281,9 @@ where
                 .flex_col()
                 .flex_1()
                 .overflow_y_scroll()
+                .overflow_x_scroll()
                 .child(rows),
         )
+        .child(inspector)
         .into_any_element()
 }

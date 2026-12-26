@@ -1,6 +1,6 @@
 use encoding_rs::{UTF_16BE, UTF_16LE, WINDOWS_1252};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Maximum number of undo snapshots retained per document.
 pub const MAX_UNDO_HISTORY: usize = 200;
@@ -26,6 +26,23 @@ pub struct EditSnapshot {
     pub line_ending: LineEnding,
     pub cursor_line: usize,
     pub cursor_col: usize,
+}
+
+/// Incremental text edit delta for O(1)-memory undo/redo.
+#[derive(Debug, Clone)]
+pub struct UndoOp {
+    pub byte_offset: usize,
+    pub removed: String,
+    pub inserted: String,
+    pub cursor_line: usize,
+    pub cursor_col: usize,
+}
+
+/// Entry stored on the undo or redo stack (either a full snapshot or an incremental delta).
+#[derive(Debug, Clone)]
+pub enum UndoEntry {
+    Snapshot(EditSnapshot),
+    Delta(UndoOp),
 }
 
 /// Split text into lines handling CRLF (`\r\n`), pure CR (`\r`), and LF (`\n`).
@@ -81,6 +98,7 @@ pub enum FileKind {
     Yaml,
     Toml,
     Xml,
+    Diff,
     Log,
     Binary,
 }
@@ -98,6 +116,7 @@ impl FileKind {
             FileKind::Yaml => "YAML".to_string(),
             FileKind::Toml => "TOML".to_string(),
             FileKind::Xml => "XML".to_string(),
+            FileKind::Diff => "Diff".to_string(),
             FileKind::Log => "Log".to_string(),
             FileKind::Binary => "Binary".to_string(),
         }
@@ -129,6 +148,7 @@ impl FileKind {
             FileKind::Yaml => "YAML".to_string(),
             FileKind::Toml => "TOML".to_string(),
             FileKind::Xml => "XML".to_string(),
+            FileKind::Diff => "DIFF".to_string(),
             FileKind::Log => "LOG".to_string(),
             FileKind::Binary => "BIN".to_string(),
         }
@@ -156,13 +176,14 @@ impl FileKind {
                 | FileKind::Yaml
                 | FileKind::Toml
                 | FileKind::Xml
+                | FileKind::Diff
         )
     }
 
     pub fn default_view_mode(&self) -> ViewMode {
         match self {
             FileKind::Binary => ViewMode::Hex,
-            FileKind::Csv | FileKind::Tsv | FileKind::Log => ViewMode::Preview,
+            FileKind::Csv | FileKind::Tsv | FileKind::Log | FileKind::Diff => ViewMode::Preview,
             FileKind::Markdown | FileKind::Json => ViewMode::Split,
             _ => ViewMode::Raw,
         }
@@ -418,14 +439,18 @@ pub struct Document {
     /// Monotonically incremented whenever content, kind, encoding, or line ending changes.
     /// Viewers can key parsed-view caches on `(doc.id, doc.revision)`.
     pub revision: u64,
-    /// Bounded undo stack storing snapshots before edits.
-    pub undo_stack: Vec<EditSnapshot>,
+    /// Bounded undo stack storing snapshots or incremental deltas before edits.
+    pub undo_stack: Vec<UndoEntry>,
     /// Redo stack populated by `undo()`.
-    pub redo_stack: Vec<EditSnapshot>,
+    pub redo_stack: Vec<UndoEntry>,
     /// Anchor `(line, col)` for active text selection, if any.
     pub selection_anchor: Option<(usize, usize)>,
     /// Optional warning banner message for very large files.
     pub file_size_warning: Option<String>,
+    /// Last observed filesystem modification time for the backing file.
+    pub disk_modified: Option<SystemTime>,
+    /// True when the backing file on disk appears newer than `disk_modified`.
+    pub externally_changed: bool,
     last_edit_kind: Option<EditKind>,
     last_edit_time: Option<Instant>,
     last_edit_line: Option<usize>,
@@ -457,6 +482,8 @@ impl Document {
             redo_stack: Vec::new(),
             selection_anchor: None,
             file_size_warning: None,
+            disk_modified: None,
+            externally_changed: false,
             last_edit_kind: None,
             last_edit_time: None,
             last_edit_line: None,
@@ -478,6 +505,10 @@ impl Document {
             .and_then(|n| n.to_str())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| format!("Untitled-{id}"));
+        let disk_modified = path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
         let read_only = kind.is_binary();
         let view_mode = kind.default_view_mode();
         let file_size_warning = if raw_bytes.len() > LARGE_FILE_WARNING_BYTES {
@@ -512,6 +543,8 @@ impl Document {
             redo_stack: Vec::new(),
             selection_anchor: None,
             file_size_warning,
+            disk_modified,
+            externally_changed: false,
             last_edit_kind: None,
             last_edit_time: None,
             last_edit_line: None,
@@ -640,12 +673,108 @@ impl Document {
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
             self.undo_stack.remove(0);
         }
-        self.undo_stack.push(EditSnapshot {
+        self.undo_stack.push(UndoEntry::Snapshot(EditSnapshot {
             text: self.text.clone(),
             line_ending: self.line_ending,
             cursor_line: self.cursor_line,
             cursor_col: self.cursor_col,
-        });
+        }));
+        self.redo_stack.clear();
+    }
+
+    /// Record an incremental insertion of `inserted` at `byte_offset` in O(1) memory.
+    /// Consecutive `InsertChar` edits at the exact end of the previous insert on the
+    /// same line within `UNDO_COALESCE_WINDOW` coalesce automatically.
+    pub fn record_insert(&mut self, byte_offset: usize, inserted: &str, kind: EditKind) {
+        if inserted.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let can_coalesce = kind == EditKind::InsertChar
+            && self.last_edit_kind == Some(EditKind::InsertChar)
+            && self.last_edit_line == Some(self.cursor_line)
+            && self
+                .last_edit_time
+                .map(|t| now.duration_since(t) <= UNDO_COALESCE_WINDOW)
+                .unwrap_or(false);
+
+        if can_coalesce {
+            if let Some(UndoEntry::Delta(op)) = self.undo_stack.last_mut() {
+                if op.removed.is_empty() && op.byte_offset + op.inserted.len() == byte_offset {
+                    op.inserted.push_str(inserted);
+                    self.last_edit_time = Some(now);
+                    self.redo_stack.clear();
+                    return;
+                }
+            }
+        }
+
+        self.last_edit_kind = Some(kind);
+        self.last_edit_time = Some(now);
+        self.last_edit_line = Some(self.cursor_line);
+
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(UndoEntry::Delta(UndoOp {
+            byte_offset,
+            removed: String::new(),
+            inserted: inserted.to_string(),
+            cursor_line: self.cursor_line,
+            cursor_col: self.cursor_col,
+        }));
+        self.redo_stack.clear();
+    }
+
+    /// Record an incremental deletion of `removed` starting at `byte_offset` in O(1) memory.
+    /// Consecutive `DeleteChar` edits (backspace or forward delete) on the same line within
+    /// `UNDO_COALESCE_WINDOW` coalesce automatically.
+    pub fn record_delete(&mut self, byte_offset: usize, removed: &str, kind: EditKind) {
+        if removed.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let can_coalesce = kind == EditKind::DeleteChar
+            && self.last_edit_kind == Some(EditKind::DeleteChar)
+            && self.last_edit_line == Some(self.cursor_line)
+            && self
+                .last_edit_time
+                .map(|t| now.duration_since(t) <= UNDO_COALESCE_WINDOW)
+                .unwrap_or(false);
+
+        if can_coalesce {
+            if let Some(UndoEntry::Delta(op)) = self.undo_stack.last_mut() {
+                if op.inserted.is_empty() {
+                    if byte_offset + removed.len() == op.byte_offset {
+                        op.removed.insert_str(0, removed);
+                        op.byte_offset = byte_offset;
+                        self.last_edit_time = Some(now);
+                        self.redo_stack.clear();
+                        return;
+                    } else if byte_offset == op.byte_offset {
+                        op.removed.push_str(removed);
+                        self.last_edit_time = Some(now);
+                        self.redo_stack.clear();
+                        return;
+                    }
+                }
+            }
+        }
+
+        self.last_edit_kind = Some(kind);
+        self.last_edit_time = Some(now);
+        self.last_edit_line = Some(self.cursor_line);
+
+        if self.undo_stack.len() >= MAX_UNDO_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(UndoEntry::Delta(UndoOp {
+            byte_offset,
+            removed: removed.to_string(),
+            inserted: String::new(),
+            cursor_line: self.cursor_line,
+            cursor_col: self.cursor_col,
+        }));
         self.redo_stack.clear();
     }
 
@@ -657,7 +786,7 @@ impl Document {
         !self.redo_stack.is_empty()
     }
 
-    /// Restore the most recent undo snapshot. Returns `true` if a snapshot was applied.
+    /// Restore the most recent undo entry. Returns `true` if an entry was applied.
     pub fn undo(&mut self) -> bool {
         let Some(prev) = self.undo_stack.pop() else {
             return false;
@@ -665,12 +794,40 @@ impl Document {
         if self.redo_stack.len() >= MAX_UNDO_HISTORY {
             self.redo_stack.remove(0);
         }
-        self.redo_stack.push(EditSnapshot {
-            text: std::mem::replace(&mut self.text, prev.text),
-            line_ending: std::mem::replace(&mut self.line_ending, prev.line_ending),
-            cursor_line: std::mem::replace(&mut self.cursor_line, prev.cursor_line),
-            cursor_col: std::mem::replace(&mut self.cursor_col, prev.cursor_col),
-        });
+        match prev {
+            UndoEntry::Snapshot(prev_snap) => {
+                self.redo_stack.push(UndoEntry::Snapshot(EditSnapshot {
+                    text: std::mem::replace(&mut self.text, prev_snap.text),
+                    line_ending: std::mem::replace(&mut self.line_ending, prev_snap.line_ending),
+                    cursor_line: std::mem::replace(&mut self.cursor_line, prev_snap.cursor_line),
+                    cursor_col: std::mem::replace(&mut self.cursor_col, prev_snap.cursor_col),
+                }));
+            }
+            UndoEntry::Delta(op) => {
+                let start = clamp_char_boundary(&self.text, op.byte_offset);
+                let end = clamp_char_boundary(
+                    &self.text,
+                    op.byte_offset.saturating_add(op.inserted.len()),
+                );
+                self.text.replace_range(start..end, &op.removed);
+                if op.removed.contains('\n')
+                    || op.removed.contains('\r')
+                    || op.inserted.contains('\n')
+                    || op.inserted.contains('\r')
+                {
+                    self.line_ending = LineEnding::detect(&self.text);
+                }
+                let prev_line = std::mem::replace(&mut self.cursor_line, op.cursor_line);
+                let prev_col = std::mem::replace(&mut self.cursor_col, op.cursor_col);
+                self.redo_stack.push(UndoEntry::Delta(UndoOp {
+                    byte_offset: op.byte_offset,
+                    removed: op.removed,
+                    inserted: op.inserted,
+                    cursor_line: prev_line,
+                    cursor_col: prev_col,
+                }));
+            }
+        }
         self.selection_anchor = None;
         self.last_edit_kind = None;
         self.last_edit_time = None;
@@ -680,7 +837,7 @@ impl Document {
         true
     }
 
-    /// Re-apply the most recently undone snapshot. Returns `true` if a snapshot was applied.
+    /// Re-apply the most recently undone entry. Returns `true` if an entry was applied.
     pub fn redo(&mut self) -> bool {
         let Some(next) = self.redo_stack.pop() else {
             return false;
@@ -688,12 +845,40 @@ impl Document {
         if self.undo_stack.len() >= MAX_UNDO_HISTORY {
             self.undo_stack.remove(0);
         }
-        self.undo_stack.push(EditSnapshot {
-            text: std::mem::replace(&mut self.text, next.text),
-            line_ending: std::mem::replace(&mut self.line_ending, next.line_ending),
-            cursor_line: std::mem::replace(&mut self.cursor_line, next.cursor_line),
-            cursor_col: std::mem::replace(&mut self.cursor_col, next.cursor_col),
-        });
+        match next {
+            UndoEntry::Snapshot(next_snap) => {
+                self.undo_stack.push(UndoEntry::Snapshot(EditSnapshot {
+                    text: std::mem::replace(&mut self.text, next_snap.text),
+                    line_ending: std::mem::replace(&mut self.line_ending, next_snap.line_ending),
+                    cursor_line: std::mem::replace(&mut self.cursor_line, next_snap.cursor_line),
+                    cursor_col: std::mem::replace(&mut self.cursor_col, next_snap.cursor_col),
+                }));
+            }
+            UndoEntry::Delta(op) => {
+                let start = clamp_char_boundary(&self.text, op.byte_offset);
+                let end = clamp_char_boundary(
+                    &self.text,
+                    op.byte_offset.saturating_add(op.removed.len()),
+                );
+                self.text.replace_range(start..end, &op.inserted);
+                if op.removed.contains('\n')
+                    || op.removed.contains('\r')
+                    || op.inserted.contains('\n')
+                    || op.inserted.contains('\r')
+                {
+                    self.line_ending = LineEnding::detect(&self.text);
+                }
+                let prev_line = std::mem::replace(&mut self.cursor_line, op.cursor_line);
+                let prev_col = std::mem::replace(&mut self.cursor_col, op.cursor_col);
+                self.undo_stack.push(UndoEntry::Delta(UndoOp {
+                    byte_offset: op.byte_offset,
+                    removed: op.removed,
+                    inserted: op.inserted,
+                    cursor_line: prev_line,
+                    cursor_col: prev_col,
+                }));
+            }
+        }
         self.selection_anchor = None;
         self.last_edit_kind = None;
         self.last_edit_time = None;
@@ -784,9 +969,21 @@ impl Document {
             self.title = name.to_string();
         }
         self.raw_bytes = self.to_save_bytes();
+        self.disk_modified = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+        self.externally_changed = false;
         self.path = Some(path);
         self.dirty = false;
         self.bump_revision();
+    }
+
+    /// Refresh `disk_modified` from the filesystem and clear `externally_changed`.
+    pub fn refresh_disk_mtime(&mut self) {
+        self.disk_modified = self
+            .path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok())
+            .and_then(|m| m.modified().ok());
+        self.externally_changed = false;
     }
 
     pub fn format_size(bytes: usize) -> String {

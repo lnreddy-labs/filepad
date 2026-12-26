@@ -18,7 +18,8 @@ use crate::document::{Encoding, FileKind, LineEnding};
 pub use code::{Token, TokenKind, tokenize_line, tokenize_text};
 pub use detect::{detect_encoding, detect_file_kind, is_binary_bytes};
 pub use hex::{
-    DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE, HexPage, HexRow, format_hex_dump, format_hex_page,
+    ByteInspection, DEFAULT_BYTES_PER_ROW, DEFAULT_ROWS_PER_PAGE, HexPage, HexRow,
+    find_hex_or_ascii, format_hex_dump, format_hex_page, inspect_bytes_at,
 };
 pub use json::{
     JsonError, JsonNodeKind, JsonStats, JsonTreeRow, JsonValidation, flatten_json, minify_json,
@@ -27,13 +28,17 @@ pub use json::{
 pub use log::{LogLevel, LogLine, LogSummary, ParsedLog, classify_log_line, filter_log_lines, parse_log};
 pub use markdown::{MarkdownBlock, parse_markdown};
 pub use search::{
-    SearchMatch, find_matches, find_matches_limited, next_match_index, prev_match_index,
+    FolderSearchHit, SearchMatch, SearchOptions, find_matches, find_matches_ex,
+    find_matches_limited, next_match_index, prev_match_index, replace_matches, search_in_folder,
 };
 pub use structured::{
     StructuredError, StructuredValidation, pretty_print_toml, pretty_print_xml, pretty_print_yaml,
     validate_toml, validate_xml, validate_yaml,
 };
-pub use table::{ColumnKind, ColumnStats, TableData, parse_csv, parse_table, parse_tsv, sniff_delimiter};
+pub use table::{
+    ColumnKind, ColumnStats, TableData, parse_csv, parse_table, parse_table_page, parse_tsv,
+    sniff_delimiter, table_to_json, table_to_markdown,
+};
 pub use text_nav::{next_word_col, prev_word_col, selection_char_count, word_bounds_at};
 
 /// Unified result of inspecting a file's raw bytes and optional path.

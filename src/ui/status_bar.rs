@@ -12,12 +12,14 @@ pub struct StatusBarCallbacks {
     pub on_cycle_kind: StatusBarAction,
     pub on_toggle_theme: StatusBarAction,
     pub on_toggle_find: StatusBarAction,
+    pub on_reload_disk: StatusBarAction,
 }
 
 pub fn render_status_bar(
     doc: Option<&Document>,
     theme: &Theme,
     selection_chars: usize,
+    externally_changed: bool,
     status_message: Option<&str>,
     cb: StatusBarCallbacks,
 ) -> AnyElement {
@@ -26,6 +28,7 @@ pub fn render_status_bar(
     let on_cycle_kind = cb.on_cycle_kind;
     let on_toggle_theme = cb.on_toggle_theme;
     let on_toggle_find = cb.on_toggle_find;
+    let on_reload_disk = cb.on_reload_disk;
 
     let sep = || div().text_xs().text_color(theme.border).child("·");
 
@@ -69,14 +72,35 @@ pub fn render_status_bar(
         div()
     };
 
-    let center = status_message.filter(|m| !m.is_empty()).map(|msg| {
-        div()
-            .text_xs()
-            .text_color(theme.text_secondary)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .child(SharedString::from(msg.to_string()))
-    });
+    let center = if externally_changed {
+        Some(
+            div()
+                .id("sb-reload-disk")
+                .px(px(8.0))
+                .py(px(1.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme.warning)
+                .bg(theme.bg_elevated)
+                .text_xs()
+                .text_color(theme.warning)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.bg_tab_hover))
+                .on_click(move |ev, window, cx| on_reload_disk(ev, window, cx))
+                .child("Modified on disk · Reload")
+                .into_any_element(),
+        )
+    } else {
+        status_message.filter(|m| !m.is_empty()).map(|msg| {
+            div()
+                .text_xs()
+                .text_color(theme.text_secondary)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(SharedString::from(msg.to_string()))
+                .into_any_element()
+        })
+    };
 
     let mut right = div().flex().flex_row().items_center().gap(px(8.0));
 

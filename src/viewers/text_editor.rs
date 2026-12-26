@@ -1,14 +1,15 @@
 use crate::document::{Document, FileKind, split_lines_cr_aware};
 use crate::formats::{TokenKind, tokenize_line};
-use crate::theme::Theme;
+use crate::theme::{Theme, ThemeKind};
 use gpui::{
     AnyElement, Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, IntoElement,
-    MouseButton, ParentElement, ScrollDelta, SharedString, Styled, TextRun, Window, div,
-    prelude::*, px, rgba,
+    MouseButton, ParentElement, ScrollDelta, ShapedLine, SharedString, Styled, StyledText,
+    TextRun, Window, div, prelude::*, px, rgba,
 };
 use std::rc::Rc;
 
 const DEFAULT_EDITOR_FONT_SIZE: f32 = 13.5;
+const DEFAULT_TAB_SIZE: usize = 4;
 const ROW_PAD_LEFT: f32 = 12.0;
 const ROW_GAP: f32 = 12.0;
 const MAX_VISIBLE_LINES: usize = 200;
@@ -26,10 +27,12 @@ pub struct TextEditorCallbacks {
     pub on_scroll_wheel: EditorScrollWheelFn,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EditorOptions {
     pub word_wrap: bool,
     pub font_size: f32,
+    pub tab_size: usize,
+    pub font_family: Option<String>,
 }
 
 impl Default for EditorOptions {
@@ -37,6 +40,8 @@ impl Default for EditorOptions {
         Self {
             word_wrap: false,
             font_size: DEFAULT_EDITOR_FONT_SIZE,
+            tab_size: DEFAULT_TAB_SIZE,
+            font_family: None,
         }
     }
 }
@@ -51,9 +56,17 @@ fn mono_font_family() -> &'static str {
     }
 }
 
-fn editor_font() -> Font {
+fn resolve_font_family(override_family: Option<&str>) -> SharedString {
+    if let Some(fam) = override_family.map(str::trim).filter(|s| !s.is_empty()) {
+        SharedString::from(fam.to_string())
+    } else {
+        SharedString::from(mono_font_family())
+    }
+}
+
+fn editor_font_with_family(override_family: Option<&str>) -> Font {
     Font {
-        family: SharedString::from(mono_font_family()),
+        family: resolve_font_family(override_family),
         features: FontFeatures::default(),
         fallbacks: Some(FontFallbacks::from_fonts(vec![
             "Consolas".to_string(),
@@ -78,6 +91,7 @@ fn token_lang(kind: &FileKind) -> Option<&str> {
         FileKind::Yaml => Some("yaml"),
         FileKind::Xml => Some("xml"),
         FileKind::Markdown => Some("markdown"),
+        FileKind::Diff => Some("diff"),
         _ => None,
     }
 }
@@ -105,11 +119,20 @@ pub fn measure_mono_char_width(window: &Window, theme: &Theme) -> f32 {
 
 /// Measure monospace character advance width using cross-platform fallbacks.
 pub fn measure_mono_char_width_at_size(window: &Window, theme: &Theme, font_size: f32) -> f32 {
+    measure_mono_char_width_with_font(window, theme, font_size, None)
+}
+
+fn measure_mono_char_width_with_font(
+    window: &Window,
+    theme: &Theme,
+    font_size: f32,
+    font_family: Option<&str>,
+) -> f32 {
     let size = font_size.clamp(8.0, 48.0);
     let sample = SharedString::from("MMMMMMMMMM");
     let run = TextRun {
         len: sample.len(),
-        font: editor_font(),
+        font: editor_font_with_family(font_family),
         color: theme.text_primary.into(),
         background_color: None,
         underline: None,
@@ -126,13 +149,61 @@ pub fn measure_mono_char_width_at_size(window: &Window, theme: &Theme, font_size
     }
 }
 
-fn x_to_col(window_x: f32, content_origin_x: f32, char_w: f32, line_chars: usize) -> usize {
+fn shape_editor_line(
+    line_text: &str,
+    font: &Font,
+    font_size: f32,
+    theme: &Theme,
+    window: &Window,
+) -> ShapedLine {
+    let sample = SharedString::from(line_text.to_string());
+    let run = TextRun {
+        len: sample.len(),
+        font: font.clone(),
+        color: theme.text_primary.into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(sample, px(font_size), &[run], None)
+}
+
+fn char_to_byte(s: &str, char_col: usize) -> usize {
+    s.char_indices()
+        .nth(char_col)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len())
+}
+
+fn byte_to_char(s: &str, byte_idx: usize) -> usize {
+    let clamped = byte_idx.min(s.len());
+    if s.is_char_boundary(clamped) {
+        s[..clamped].chars().count()
+    } else {
+        s.char_indices()
+            .take_while(|&(i, _)| i < clamped)
+            .count()
+    }
+}
+
+fn shaped_x_to_col(
+    window_x: f32,
+    content_origin_x: f32,
+    shaped: Option<&ShapedLine>,
+    line_text: &str,
+) -> usize {
     let rel = window_x - content_origin_x;
-    if rel <= 0.0 || char_w <= 0.0 {
+    if rel <= 0.0 || line_text.is_empty() {
         return 0;
     }
-    let col = (rel / char_w).round() as usize;
-    col.min(line_chars)
+    if let Some(s) = shaped {
+        let byte_idx = s.closest_index_for_x(px(rel));
+        byte_to_char(line_text, byte_idx)
+    } else {
+        0
+    }
 }
 
 fn line_selection_cols(
@@ -213,23 +284,127 @@ fn find_search_matches(line: &str, query: &str, case_sensitive: bool) -> Vec<(us
     matches
 }
 
+/// Find the matching `()` / `[]` / `{}` bracket pair adjacent to the cursor.
+fn matching_bracket_pair(
+    lines: &[&str],
+    cursor_line: usize,
+    cursor_col: usize,
+) -> Option<((usize, usize), (usize, usize))> {
+    let line = *lines.get(cursor_line)?;
+    let chars: Vec<char> = line.chars().collect();
+
+    // Check char immediately after cursor first, then immediately before cursor.
+    let candidates: [Option<usize>; 2] = [
+        (cursor_col < chars.len()).then_some(cursor_col),
+        cursor_col.checked_sub(1).filter(|&c| c < chars.len()),
+    ];
+
+    for col in candidates.into_iter().flatten() {
+        let ch = chars[col];
+        let (target, forward) = match ch {
+            '(' => (')', true),
+            '[' => (']', true),
+            '{' => ('}', true),
+            ')' => ('(', false),
+            ']' => ('[', false),
+            '}' => ('{', false),
+            _ => continue,
+        };
+
+        if let Some(match_pos) =
+            scan_matching_bracket(lines, cursor_line, col, ch, target, forward)
+        {
+            return Some(((cursor_line, col), match_pos));
+        }
+    }
+    None
+}
+
+fn scan_matching_bracket(
+    lines: &[&str],
+    start_line: usize,
+    start_col: usize,
+    open_ch: char,
+    close_ch: char,
+    forward: bool,
+) -> Option<(usize, usize)> {
+    const MAX_SCAN_LINES: usize = 500;
+    const MAX_SCAN_CHARS: usize = 50_000;
+    let mut depth = 0usize;
+    let mut scanned_chars = 0usize;
+
+    if forward {
+        let end_line = (start_line + MAX_SCAN_LINES).min(lines.len());
+        for (l_idx, line) in lines.iter().enumerate().take(end_line).skip(start_line) {
+            let skip = if l_idx == start_line { start_col } else { 0 };
+            for (c_idx, ch) in line.chars().enumerate().skip(skip) {
+                scanned_chars += 1;
+                if scanned_chars > MAX_SCAN_CHARS {
+                    return None;
+                }
+                if ch == open_ch {
+                    depth += 1;
+                } else if ch == close_ch {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some((l_idx, c_idx));
+                    }
+                }
+            }
+        }
+    } else {
+        let min_line = start_line.saturating_sub(MAX_SCAN_LINES);
+        for l_idx in (min_line..=start_line).rev() {
+            let chars: Vec<char> = lines[l_idx].chars().collect();
+            if chars.is_empty() {
+                continue;
+            }
+            let end_col = if l_idx == start_line {
+                start_col.min(chars.len() - 1)
+            } else {
+                chars.len() - 1
+            };
+            for c_idx in (0..=end_col).rev() {
+                scanned_chars += 1;
+                if scanned_chars > MAX_SCAN_CHARS {
+                    return None;
+                }
+                let ch = chars[c_idx];
+                if ch == open_ch {
+                    depth += 1;
+                } else if ch == close_ch {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some((l_idx, c_idx));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 struct StyledSpan {
     text: String,
     color: gpui::Rgba,
     bg: Option<gpui::Rgba>,
-    is_search: bool,
+    rounded: bool,
 }
 
 fn char_in_ranges(col: usize, ranges: &[(usize, usize)]) -> bool {
     ranges.iter().any(|&(s, e)| col >= s && col < e)
 }
 
-/// Produce syntax-colored spans with selection and search-match backgrounds layered underneath.
+/// Produce syntax-colored spans with selection, search-match (active vs normal),
+/// and matching bracket backgrounds layered underneath.
+#[allow(clippy::too_many_arguments)]
 fn build_highlighted_spans(
     line_text: &str,
     lang: Option<&str>,
     sel_cols: Option<(usize, usize)>,
     search_matches: &[(usize, usize)],
+    active_search_match: Option<(usize, usize)>,
+    bracket_cols: &[usize],
     theme: &Theme,
 ) -> Vec<StyledSpan> {
     if line_text.is_empty() {
@@ -237,6 +412,11 @@ fn build_highlighted_spans(
     }
 
     let search_bg = rgba(0xe5b56744);
+    let active_search_bg = rgba(0xe5b56788);
+    let bracket_bg = match theme.kind {
+        ThemeKind::Dark => rgba(0x69a7f833),
+        ThemeKind::Light => rgba(0x0969da24),
+    };
     let sel_range = sel_cols.filter(|(s, e)| s < e);
 
     let raw_tokens: Vec<(String, gpui::Rgba)> = if let Some(lang_name) = lang {
@@ -248,14 +428,14 @@ fn build_highlighted_spans(
         vec![(line_text.to_string(), theme.text_primary)]
     };
 
-    if sel_range.is_none() && search_matches.is_empty() {
+    if sel_range.is_none() && search_matches.is_empty() && bracket_cols.is_empty() {
         return raw_tokens
             .into_iter()
             .map(|(text, color)| StyledSpan {
                 text,
                 color,
                 bg: None,
-                is_search: false,
+                rounded: false,
             })
             .collect();
     }
@@ -266,37 +446,45 @@ fn build_highlighted_spans(
     for (tok_text, color) in raw_tokens {
         let mut cur_buf = String::new();
         let mut cur_bg: Option<gpui::Rgba> = None;
-        let mut cur_search = false;
+        let mut cur_rounded = false;
         let mut first = true;
 
         for ch in tok_text.chars() {
-            let is_search = char_in_ranges(col, search_matches);
+            let is_active_search =
+                active_search_match.is_some_and(|(s, e)| col >= s && col < e);
+            let is_search = is_active_search || char_in_ranges(col, search_matches);
             let is_sel = sel_range.is_some_and(|(s, e)| col >= s && col < e);
+            let is_bracket = bracket_cols.contains(&col);
+
             // Keep search tint visible even on selected text or the active line.
-            let bg = if is_search {
-                Some(search_bg)
+            let (bg, rounded) = if is_active_search {
+                (Some(active_search_bg), true)
+            } else if is_search {
+                (Some(search_bg), true)
             } else if is_sel {
-                Some(theme.bg_selection)
+                (Some(theme.bg_selection), false)
+            } else if is_bracket {
+                (Some(bracket_bg), true)
             } else {
-                None
+                (None, false)
             };
 
             if first {
                 cur_bg = bg;
-                cur_search = is_search;
+                cur_rounded = rounded;
                 cur_buf.push(ch);
                 first = false;
-            } else if bg == cur_bg && is_search == cur_search {
+            } else if bg == cur_bg && rounded == cur_rounded {
                 cur_buf.push(ch);
             } else {
                 spans.push(StyledSpan {
                     text: std::mem::take(&mut cur_buf),
                     color,
                     bg: cur_bg,
-                    is_search: cur_search,
+                    rounded: cur_rounded,
                 });
                 cur_bg = bg;
-                cur_search = is_search;
+                cur_rounded = rounded;
                 cur_buf.push(ch);
             }
             col += 1;
@@ -307,7 +495,7 @@ fn build_highlighted_spans(
                 text: cur_buf,
                 color,
                 bg: cur_bg,
-                is_search: cur_search,
+                rounded: cur_rounded,
             });
         }
     }
@@ -335,9 +523,9 @@ pub fn render_text_editor(
     )
 }
 
-/// Scrollable, mouse-interactive text & syntax-highlighted code editor with configurable word wrap
-/// and font size, syntax highlighting preserved on all lines, exact substring search highlights,
-/// and a non-shifting absolutely positioned caret overlay.
+/// Scrollable, mouse-interactive text & syntax-highlighted code editor with configurable word wrap,
+/// font size, font family, and tab size; syntax highlighting preserved on all lines; exact substring
+/// search highlights; bracket pair highlighting; and ShapedLine-accurate caret & click hit-testing.
 pub fn render_text_editor_with_options(
     doc: &Document,
     theme: &Theme,
@@ -348,9 +536,13 @@ pub fn render_text_editor_with_options(
     cb: TextEditorCallbacks,
 ) -> AnyElement {
     let font_size = options.font_size.clamp(8.0, 48.0);
+    let _tab_size = options.tab_size.clamp(1, 16);
     let line_height = (font_size * 1.55).round();
     let caret_h = font_size + 3.0;
     let caret_top = ((line_height - caret_h) / 2.0).max(0.0);
+    let font_override = options.font_family.as_deref();
+    let font_family_name = resolve_font_family(font_override);
+    let editor_font = editor_font_with_family(font_override);
 
     let lines: Vec<&str> = if doc.text.is_empty() {
         vec![""]
@@ -358,7 +550,7 @@ pub fn render_text_editor_with_options(
         split_lines_cr_aware(&doc.text)
     };
 
-    let char_w = measure_mono_char_width_at_size(window, theme, font_size);
+    let char_w = measure_mono_char_width_with_font(window, theme, font_size, font_override);
     let total_lines = lines.len();
     let start = scroll_offset.min(total_lines.saturating_sub(1));
     let end = (start + MAX_VISIBLE_LINES).min(total_lines);
@@ -367,6 +559,7 @@ pub fn render_text_editor_with_options(
     let content_origin_x = ROW_PAD_LEFT + gutter_px + ROW_GAP;
     let lang = token_lang(&doc.kind);
     let selection = doc.selection_range();
+    let bracket_pair = matching_bracket_pair(&lines, doc.cursor_line, doc.cursor_col);
 
     let mut rows = div()
         .flex()
@@ -376,7 +569,7 @@ pub fn render_text_editor_with_options(
         .flex_1()
         .py(px(6.0))
         .bg(theme.bg_surface)
-        .font_family(mono_font_family())
+        .font_family(font_family_name)
         .text_size(px(font_size));
 
     for (idx, line_text) in lines.iter().enumerate().take(end).skip(start) {
@@ -388,35 +581,72 @@ pub fn render_text_editor_with_options(
         let sel_trailing_empty = sel_cols.is_some_and(|(s, e)| s == e);
         let search_matches =
             find_search_matches(line_text, &doc.search_query, doc.search_case_sensitive);
-
-        let spans = build_highlighted_spans(line_text, lang, sel_cols, &search_matches, theme);
-
-        let mut text_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .when(options.word_wrap, |el| el.flex_wrap().w_full())
-            .when(!options.word_wrap, |el| el.whitespace_nowrap());
-
-        if spans.is_empty() {
-            text_row = text_row.child(div().h(px(line_height)).child(" "));
+        let active_search_match = if is_active {
+            search_matches
+                .iter()
+                .copied()
+                .find(|&(s, e)| doc.cursor_col >= s && doc.cursor_col <= e)
         } else {
-            for span in spans {
-                let mut span_el = div()
-                    .h(px(line_height))
-                    .flex()
-                    .items_center()
-                    .text_color(span.color)
-                    .when(!options.word_wrap, |el| el.whitespace_nowrap());
-                if let Some(bg) = span.bg {
-                    span_el = span_el.bg(bg);
-                }
-                if span.is_search {
-                    span_el = span_el.rounded(px(2.0));
-                }
-                text_row = text_row.child(span_el.child(SharedString::from(span.text)));
+            None
+        };
+
+        let mut bracket_cols: Vec<usize> = Vec::new();
+        if let Some(((bl1, bc1), (bl2, bc2))) = bracket_pair {
+            if bl1 == idx {
+                bracket_cols.push(bc1);
+            }
+            if bl2 == idx && bc2 != bc1 {
+                bracket_cols.push(bc2);
             }
         }
+
+        // Shape visible non-empty lines for pixel-exact caret X and mouse hit-testing.
+        let shaped_line: Option<ShapedLine> = if line_text.is_empty() {
+            None
+        } else {
+            Some(shape_editor_line(
+                line_text,
+                &editor_font,
+                font_size,
+                theme,
+                window,
+            ))
+        };
+
+        let spans = build_highlighted_spans(
+            line_text,
+            lang,
+            sel_cols,
+            &search_matches,
+            active_search_match,
+            &bracket_cols,
+            theme,
+        );
+
+        let text_row = if line_text.is_empty() || spans.is_empty() {
+            div().h(px(line_height)).child(" ")
+        } else {
+            let runs: Vec<TextRun> = spans
+                .into_iter()
+                .filter(|s| !s.text.is_empty())
+                .map(|span| TextRun {
+                    len: span.text.len(),
+                    font: editor_font.clone(),
+                    color: span.color.into(),
+                    background_color: span.bg.map(Into::into),
+                    underline: None,
+                    strikethrough: None,
+                })
+                .collect();
+            div()
+                .h(px(line_height))
+                .flex()
+                .flex_row()
+                .items_center()
+                .when(options.word_wrap, |el| el.w_full())
+                .when(!options.word_wrap, |el| el.whitespace_nowrap())
+                .child(StyledText::new(SharedString::from((*line_text).to_string())).with_runs(runs))
+        };
 
         let mut line_content = div()
             .relative()
@@ -426,11 +656,15 @@ pub fn render_text_editor_with_options(
             .child(text_row);
 
         if let Some((s_col, _)) = sel_cols.filter(|_| sel_trailing_empty) {
+            let marker_x = match &shaped_line {
+                Some(s) => f32::from(s.x_for_index(char_to_byte(line_text, s_col))),
+                None => 0.0,
+            };
             line_content = line_content.child(
                 div()
                     .absolute()
                     .top_0()
-                    .left(px(s_col as f32 * char_w))
+                    .left(px(marker_x))
                     .w(px(6.0))
                     .h(px(line_height))
                     .bg(theme.bg_selection),
@@ -439,10 +673,14 @@ pub fn render_text_editor_with_options(
 
         if show_caret {
             let caret_col = doc.cursor_col.min(line_chars);
+            let caret_x = match &shaped_line {
+                Some(s) => f32::from(s.x_for_index(char_to_byte(line_text, caret_col))),
+                None => 0.0,
+            };
             line_content = line_content.child(
                 div()
                     .absolute()
-                    .left(px(caret_col as f32 * char_w))
+                    .left(px(caret_x))
                     .top(px(caret_top))
                     .w(px(2.0))
                     .h(px(caret_h))
@@ -453,14 +691,22 @@ pub fn render_text_editor_with_options(
         let on_down = cb.on_mouse_down.clone();
         let on_move = cb.on_mouse_move.clone();
         let on_up = cb.on_mouse_up.clone();
+        let shaped_for_down = shaped_line.clone();
+        let line_for_down = (*line_text).to_string();
+        let shaped_for_move = shaped_line;
+        let line_for_move = (*line_text).to_string();
 
         rows = rows.child(
             div()
                 .id(SharedString::from(format!("ed-line-{idx}")))
                 .flex()
                 .flex_row()
-                .when(options.word_wrap, |el| el.items_start().min_h(px(line_height)))
-                .when(!options.word_wrap, |el| el.items_center().h(px(line_height)))
+                .when(options.word_wrap, |el| {
+                    el.items_start().min_h(px(line_height))
+                })
+                .when(!options.word_wrap, |el| {
+                    el.items_center().h(px(line_height))
+                })
                 .w_full()
                 .pl(px(ROW_PAD_LEFT))
                 .pr(px(12.0))
@@ -472,13 +718,22 @@ pub fn render_text_editor_with_options(
                     theme.bg_surface
                 })
                 .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                    let col = x_to_col(f32::from(ev.position.x), content_origin_x, char_w, line_chars);
+                    let col = shaped_x_to_col(
+                        f32::from(ev.position.x),
+                        content_origin_x,
+                        shaped_for_down.as_ref(),
+                        &line_for_down,
+                    );
                     on_down(idx, col, ev.modifiers.shift, ev.click_count, window, cx);
                 })
                 .on_mouse_move(move |ev, window, cx| {
                     if ev.pressed_button == Some(MouseButton::Left) {
-                        let col =
-                            x_to_col(f32::from(ev.position.x), content_origin_x, char_w, line_chars);
+                        let col = shaped_x_to_col(
+                            f32::from(ev.position.x),
+                            content_origin_x,
+                            shaped_for_move.as_ref(),
+                            &line_for_move,
+                        );
                         on_move(idx, col, window, cx);
                     }
                 })

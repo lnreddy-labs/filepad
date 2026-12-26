@@ -137,8 +137,11 @@ fn detect_by_path(path: &Path) -> Option<FileKind> {
         let lower = name.to_ascii_lowercase();
         match lower.as_str() {
             "dockerfile" | "makefile" | "gnumakefile" | "justfile" | ".bashrc" | ".zshrc"
-            | ".profile" | ".gitignore" | ".env" => {
+            | ".profile" | ".gitignore" => {
                 return Some(FileKind::Code("Shell".to_string()));
+            }
+            ".env" => {
+                return Some(FileKind::Code("ini".to_string()));
             }
             "readme" | "changelog" | "license" => return Some(FileKind::PlainText),
             _ => {}
@@ -151,7 +154,9 @@ fn detect_by_path(path: &Path) -> Option<FileKind> {
         .to_ascii_lowercase();
 
     let kind = match ext.as_str() {
-        "txt" | "text" | "ini" | "cfg" | "conf" | "properties" => FileKind::PlainText,
+        "txt" | "text" => FileKind::PlainText,
+        "env" | "ini" | "cfg" | "conf" | "properties" => FileKind::Code("ini".to_string()),
+        "diff" | "patch" => FileKind::Diff,
         "md" | "markdown" | "mdx" | "mkd" => FileKind::Markdown,
         "json" | "jsonc" | "geojson" | "jsonl" | "ndjson" => FileKind::Json,
         "csv" => FileKind::Csv,
@@ -411,6 +416,30 @@ mod tests {
         assert_eq!(
             detect_file_kind(None, "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n", false),
             FileKind::Toml
+        );
+    }
+
+    #[test]
+    fn detects_diff_and_ini_files() {
+        assert_eq!(
+            detect_file_kind(Some(Path::new("changes.diff")), "", false),
+            FileKind::Diff
+        );
+        assert_eq!(
+            detect_file_kind(Some(Path::new("fix.patch")), "", false),
+            FileKind::Diff
+        );
+        assert_eq!(
+            detect_file_kind(Some(Path::new(".env")), "FOO=bar", false),
+            FileKind::Code("ini".to_string())
+        );
+        assert_eq!(
+            detect_file_kind(Some(Path::new("app.ini")), "[main]\nk=v", false),
+            FileKind::Code("ini".to_string())
+        );
+        assert_eq!(
+            detect_file_kind(Some(Path::new("app.properties")), "a=b", false),
+            FileKind::Code("ini".to_string())
         );
     }
 }

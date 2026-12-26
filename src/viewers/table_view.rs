@@ -1,12 +1,12 @@
 use crate::document::{Document, FileKind};
-use crate::formats::{TableData, parse_table, sniff_delimiter};
+use crate::formats::{TableData, parse_table_page, sniff_delimiter};
 use crate::theme::Theme;
-use gpui::{AnyElement, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
-const TABLE_MAX_ROWS: usize = 300;
+const TABLE_ROWS_PER_PAGE: usize = 300;
 
 fn compare_cells(a: &str, b: &str) -> Ordering {
     let a_trim = a.trim();
@@ -19,34 +19,47 @@ fn compare_cells(a: &str, b: &str) -> Ordering {
     a_trim.to_ascii_lowercase().cmp(&b_trim.to_ascii_lowercase())
 }
 
-pub fn render_table_view<FDelim, FSort>(
+#[allow(clippy::too_many_arguments)]
+pub fn render_table_view<FDelim, FSort, FPage, FCopyJson, FCopyMd>(
     doc: &Document,
     cached: Option<&TableData>,
     theme: &Theme,
     delimiter_override: Option<char>,
     sort: Option<(usize, bool)>,
+    table_page: usize,
     on_delimiter: FDelim,
     on_sort: FSort,
+    on_page: FPage,
+    on_copy_json: FCopyJson,
+    on_copy_markdown: FCopyMd,
 ) -> AnyElement
 where
     FDelim: Fn(Option<char>, &mut gpui::Window, &mut gpui::App) + 'static,
     FSort: Fn(Option<(usize, bool)>, &mut gpui::Window, &mut gpui::App) + 'static,
+    FPage: Fn(usize, &mut gpui::Window, &mut gpui::App) + 'static,
+    FCopyJson: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    FCopyMd: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 {
     let on_delimiter = Rc::new(on_delimiter);
     let on_sort = Rc::new(on_sort);
+    let on_page = Rc::new(on_page);
 
-    let table: Cow<'_, TableData> = match (cached, delimiter_override) {
-        (Some(t), None) => Cow::Borrowed(t),
-        (Some(t), Some(d)) if t.delimiter == d => Cow::Borrowed(t),
-        (_, Some(d)) => Cow::Owned(parse_table(&doc.text, Some(d), TABLE_MAX_ROWS)),
-        (None, None) => {
-            let delim = if doc.kind == FileKind::Tsv {
-                '\t'
-            } else {
-                sniff_delimiter(&doc.text)
-            };
-            Cow::Owned(parse_table(&doc.text, Some(delim), TABLE_MAX_ROWS))
+    let effective_delim = delimiter_override.unwrap_or_else(|| {
+        if doc.kind == FileKind::Tsv {
+            '\t'
+        } else {
+            sniff_delimiter(&doc.text)
         }
+    });
+
+    let table: Cow<'_, TableData> = match cached {
+        Some(t) if table_page == 0 && t.delimiter == effective_delim => Cow::Borrowed(t),
+        _ => Cow::Owned(parse_table_page(
+            &doc.text,
+            Some(effective_delim),
+            table_page,
+            TABLE_ROWS_PER_PAGE,
+        )),
     };
 
     if table.headers.is_empty() && table.rows.is_empty() {
@@ -62,6 +75,10 @@ where
             .into_any_element();
     }
 
+    let total_pages = table.total_rows.div_ceil(TABLE_ROWS_PER_PAGE).max(1);
+    let current_page = table_page.min(total_pages.saturating_sub(1));
+    let row_offset = current_page * TABLE_ROWS_PER_PAGE;
+
     let delim_chips: [(&str, char); 4] = [
         ("Comma", ','),
         ("TAB", '\t'),
@@ -69,17 +86,12 @@ where
         ("Pipe", '|'),
     ];
 
-    let mut stats_bar = div()
+    let mut left_stats = div()
         .flex()
         .flex_row()
         .flex_wrap()
         .items_center()
         .gap(px(12.0))
-        .px(px(12.0))
-        .py(px(6.0))
-        .bg(theme.bg_elevated)
-        .border_b_1()
-        .border_color(theme.border_subtle)
         .text_xs()
         .text_color(theme.text_secondary)
         .child(SharedString::from(format!("{} rows", table.total_rows)))
@@ -126,32 +138,131 @@ where
                 .child(label),
         );
     }
-    stats_bar = stats_bar.child(chip_row);
+    left_stats = left_stats.child(chip_row);
 
     if table.ragged_rows > 0 {
-        stats_bar = stats_bar.child(
+        left_stats = left_stats.child(
             div()
                 .text_color(theme.warning)
                 .child(SharedString::from(format!("{} ragged", table.ragged_rows))),
         );
     }
-    if table.truncated {
-        stats_bar = stats_bar.child(
+
+    let mut right_actions = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .flex_shrink_0()
+        .child(
             div()
-                .text_color(theme.warning)
-                .child(SharedString::from(format!(
-                    "Truncated: showing first {TABLE_MAX_ROWS} of {} rows",
-                    table.total_rows
-                ))),
-        );
-    }
-    if table.headers.len() > 6 {
-        stats_bar = stats_bar.child(
+                .id("table-copy-json")
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .bg(theme.bg_input)
+                .border_1()
+                .border_color(theme.border_subtle)
+                .text_color(theme.text_primary)
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.border_focus))
+                .on_click(on_copy_json)
+                .child("Copy JSON"),
+        )
+        .child(
             div()
-                .text_color(theme.text_muted)
-                .child("↔ scroll horizontally for more columns"),
+                .id("table-copy-md")
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .bg(theme.bg_input)
+                .border_1()
+                .border_color(theme.border_subtle)
+                .text_color(theme.text_primary)
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.border_focus))
+                .on_click(on_copy_markdown)
+                .child("Copy Markdown"),
         );
+
+    if total_pages > 1 {
+        let can_prev = current_page > 0;
+        let can_next = current_page + 1 < total_pages;
+
+        let mut prev_btn = div()
+            .id("table-page-prev")
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(4.0))
+            .text_xs()
+            .bg(if can_prev { theme.bg_input } else { theme.bg_elevated })
+            .border_1()
+            .border_color(theme.border_subtle)
+            .text_color(if can_prev { theme.text_primary } else { theme.text_muted })
+            .child("Prev");
+        if can_prev {
+            let on_p = on_page.clone();
+            let target = current_page.saturating_sub(1);
+            prev_btn = prev_btn
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.border_focus))
+                .on_click(move |_ev, window, cx| {
+                    on_p(target, window, cx);
+                });
+        }
+
+        let mut next_btn = div()
+            .id("table-page-next")
+            .px(px(7.0))
+            .py(px(2.0))
+            .rounded(px(4.0))
+            .text_xs()
+            .bg(if can_next { theme.bg_input } else { theme.bg_elevated })
+            .border_1()
+            .border_color(theme.border_subtle)
+            .text_color(if can_next { theme.text_primary } else { theme.text_muted })
+            .child("Next");
+        if can_next {
+            let on_p = on_page.clone();
+            let target = current_page + 1;
+            next_btn = next_btn
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.border_focus))
+                .on_click(move |_ev, window, cx| {
+                    on_p(target, window, cx);
+                });
+        }
+
+        right_actions = right_actions
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(format!(
+                        "Page {} / {}",
+                        current_page + 1,
+                        total_pages
+                    ))),
+            )
+            .child(prev_btn)
+            .child(next_btn);
     }
+
+    let stats_bar = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .px(px(12.0))
+        .py(px(6.0))
+        .bg(theme.bg_elevated)
+        .border_b_1()
+        .border_color(theme.border_subtle)
+        .child(left_stats)
+        .child(right_actions);
 
     let mut header_row = div()
         .flex()
@@ -161,7 +272,7 @@ where
         .border_color(theme.border)
         .child(
             div()
-                .w(px(46.0))
+                .w(px(52.0))
                 .flex_shrink_0()
                 .px(px(8.0))
                 .py(px(6.0))
@@ -244,7 +355,7 @@ where
             .border_color(theme.border_subtle)
             .child(
                 div()
-                    .w(px(46.0))
+                    .w(px(52.0))
                     .flex_shrink_0()
                     .px(px(8.0))
                     .py(px(5.0))
@@ -252,7 +363,7 @@ where
                     .text_color(theme.text_muted)
                     .border_r_1()
                     .border_color(theme.border_subtle)
-                    .child(SharedString::from((src_idx + 1).to_string())),
+                    .child(SharedString::from((row_offset + src_idx + 1).to_string())),
             );
         for c in 0..table.headers.len() {
             let cell = row.get(c).map(|s| s.as_str()).unwrap_or("");
@@ -272,20 +383,6 @@ where
             );
         }
         body = body.child(row_el);
-    }
-
-    if table.truncated {
-        body = body.child(
-            div()
-                .px(px(12.0))
-                .py(px(8.0))
-                .text_xs()
-                .text_color(theme.text_muted)
-                .child(SharedString::from(format!(
-                    "Table preview truncated at {TABLE_MAX_ROWS} rows ({} total rows) — switch to Raw to inspect the full file.",
-                    table.total_rows
-                ))),
-        );
     }
 
     div()

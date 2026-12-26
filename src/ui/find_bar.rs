@@ -29,6 +29,7 @@ pub struct FindBarCallbacks {
     pub on_replace_all: FindBarAction,
     pub on_prev: FindBarAction,
     pub on_next: FindBarAction,
+    pub on_open_find_in_files: FindBarAction,
     pub on_close: FindBarAction,
     pub on_clear: FindBarAction,
 }
@@ -141,6 +142,7 @@ pub fn render_find_bar(state: FindBarState<'_>, cb: FindBarCallbacks) -> AnyElem
     let on_replace_all = cb.on_replace_all;
     let on_prev = cb.on_prev;
     let on_next = cb.on_next;
+    let on_open_find_in_files = cb.on_open_find_in_files;
     let on_close = cb.on_close;
     let on_clear = cb.on_clear;
 
@@ -268,6 +270,23 @@ pub fn render_find_bar(state: FindBarState<'_>, cb: FindBarCallbacks) -> AnyElem
                 .hover(|s| s.border_color(theme.border_focus))
                 .on_click(move |ev, window, cx| on_next(ev, window, cx))
                 .child("↓"),
+        )
+        .child(
+            div()
+                .id("find-in-files")
+                .px(px(7.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .text_xs()
+                .border_1()
+                .border_color(theme.border_subtle)
+                .bg(theme.bg_input)
+                .text_color(theme.text_secondary)
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .hover(|s| s.border_color(theme.border_focus).text_color(theme.text_primary))
+                .on_click(move |ev, window, cx| on_open_find_in_files(ev, window, cx))
+                .child("In Files"),
         )
         .child(
             div()
