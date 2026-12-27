@@ -6,9 +6,9 @@ use crate::formats::{
     STREAM_TEXT_WINDOW_BYTES, SearchOptions, analyze_file, collect_folder_files, detect_encoding,
     detect_file_kind, find_matches_ex, minify_json, next_match_index, next_word_col, parse_table,
     prev_match_index, prev_word_col, pretty_print_json, pretty_print_toml, pretty_print_xml,
-    pretty_print_yaml, read_file_range, read_text_window, read_zip_entry_text, replace_matches,
-    search_file_next, search_in_folder, selection_char_count, sniff_delimiter, table_to_json,
-    table_to_markdown, update_csv_cell, word_bounds_at,
+    pretty_print_yaml, read_file_range, read_text_window_exact, read_zip_entry_text,
+    replace_matches, search_file_next, search_in_folder, selection_char_count, sniff_delimiter,
+    splice_file_range, table_to_json, table_to_markdown, update_csv_cell, word_bounds_at,
 };
 use crate::session::{
     AppSettings, SessionState, TabSessionMeta, load_recovery_buffers, load_session, load_settings,
@@ -441,16 +441,20 @@ impl FilepadApp {
         let is_streaming = self.tabs.get(idx).is_some_and(|t| t.document.is_streaming);
         if is_streaming {
             let offset = self.tabs.get(idx).map(|t| t.document.stream_offset).unwrap_or(0);
-            if let Ok((text, actual_offset, total_len)) =
-                read_text_window(&path, offset, STREAM_TEXT_WINDOW_BYTES)
+            if let Ok(win) = read_text_window_exact(&path, offset, STREAM_TEXT_WINDOW_BYTES)
                 && let Some(tab) = self.tabs.get_mut(idx)
             {
-                tab.document.text = text;
-                tab.document.stream_offset = actual_offset;
-                tab.document.stream_window_bytes = tab.document.text.len();
-                tab.document.total_file_bytes = total_len;
+                tab.document.text = win.text;
+                tab.document.stream_offset = win.offset;
+                tab.document.stream_window_bytes = win.raw_byte_len;
+                tab.document.total_file_bytes = win.total_file_bytes;
+                tab.document.dirty = false;
+                tab.document.undo_stack.clear();
+                tab.document.redo_stack.clear();
+                tab.document.clear_selection();
                 tab.document.revision = tab.document.revision.wrapping_add(1);
                 tab.document.refresh_disk_mtime();
+                tab.document.refresh_streaming_banner();
                 return true;
             }
             return false;
@@ -487,13 +491,40 @@ impl FilepadApp {
         }
     }
 
+    pub fn toggle_streaming_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab_mut() else {
+            return;
+        };
+        if !tab.document.is_streaming {
+            return;
+        }
+        if tab.document.kind.is_binary() {
+            self.set_status("Binary streaming files cannot be edited as text");
+            cx.notify();
+            return;
+        }
+        if tab.document.read_only {
+            tab.document.read_only = false;
+            tab.document.refresh_streaming_banner();
+            self.set_status("Editing current streaming window — Ctrl+S saves changes in place");
+        } else if tab.document.dirty {
+            self.set_status("Save (Ctrl+S) or Reload to discard edits before switching to read-only");
+        } else {
+            tab.document.read_only = true;
+            tab.document.refresh_streaming_banner();
+            self.set_status("Switched streaming window to read-only");
+        }
+        cx.notify();
+    }
+
     pub fn stream_step(&mut self, dir: isize, cx: &mut Context<Self>) {
-        let Some((path, offset, total)) = self.active_tab().and_then(|t| {
+        let Some((path, offset, total, is_dirty)) = self.active_tab().and_then(|t| {
             if t.document.is_streaming {
                 Some((
                     t.document.path.clone()?,
                     t.document.stream_offset,
                     t.document.total_file_bytes,
+                    t.document.dirty,
                 ))
             } else {
                 None
@@ -501,32 +532,42 @@ impl FilepadApp {
         }) else {
             return;
         };
+        if is_dirty {
+            self.set_status("Save (Ctrl+S) or Reload to discard edits before switching windows");
+            cx.notify();
+            return;
+        }
         let step = STREAM_TEXT_WINDOW_BYTES as u64;
         let next_offset = if dir >= 0 {
             offset.saturating_add(step).min(total.saturating_sub(step.min(total)))
         } else {
             offset.saturating_sub(step)
         };
-        match read_text_window(&path, next_offset, STREAM_TEXT_WINDOW_BYTES) {
-            Ok((text, actual_offset, total_len)) => {
+        match read_text_window_exact(&path, next_offset, STREAM_TEXT_WINDOW_BYTES) {
+            Ok(win) => {
                 if let Some(tab) = self.active_tab_mut() {
-                    tab.document.text = text;
-                    tab.document.stream_offset = actual_offset;
-                    tab.document.stream_window_bytes = tab.document.text.len();
-                    tab.document.total_file_bytes = total_len;
+                    tab.document.text = win.text;
+                    tab.document.stream_offset = win.offset;
+                    tab.document.stream_window_bytes = win.raw_byte_len;
+                    tab.document.total_file_bytes = win.total_file_bytes;
                     tab.document.cursor_line = 0;
                     tab.document.cursor_col = 0;
+                    tab.document.undo_stack.clear();
+                    tab.document.redo_stack.clear();
+                    tab.document.clear_selection();
                     tab.scroll_offset_lines = 0;
                     tab.document.revision = tab.document.revision.wrapping_add(1);
+                    tab.document.refresh_streaming_banner();
                 }
                 self.set_status(format!(
                     "Window {} – {} of {}",
-                    Document::format_size(actual_offset as usize),
+                    Document::format_size(win.offset as usize),
                     Document::format_size(
-                        actual_offset.saturating_add(STREAM_TEXT_WINDOW_BYTES as u64).min(total_len)
-                            as usize
+                        win.offset
+                            .saturating_add(win.raw_byte_len as u64)
+                            .min(win.total_file_bytes) as usize
                     ),
-                    Document::format_size(total_len as usize)
+                    Document::format_size(win.total_file_bytes as usize)
                 ));
                 cx.notify();
             }
@@ -737,17 +778,18 @@ impl FilepadApp {
         if let Ok(meta) = std::fs::metadata(path)
             && meta.len() > LARGE_FILE_STREAM_THRESHOLD
         {
-            match read_text_window(path, 0, STREAM_TEXT_WINDOW_BYTES) {
-                Ok((window_text, _offset, total_len)) => {
+            match read_text_window_exact(path, 0, STREAM_TEXT_WINDOW_BYTES) {
+                Ok(win) => {
                     let id = self.alloc_id();
-                    let encoding = detect_encoding(window_text.as_bytes());
-                    let line_ending = LineEnding::detect(&window_text);
-                    let kind = detect_file_kind(Some(path), &window_text, false);
+                    let encoding = detect_encoding(win.text.as_bytes());
+                    let line_ending = LineEnding::detect(&win.text);
+                    let kind = detect_file_kind(Some(path), &win.text, false);
                     let mut doc = Document::from_streaming(
                         id,
                         path.to_path_buf(),
-                        total_len,
-                        window_text,
+                        win.total_file_bytes,
+                        win.text,
+                        win.raw_byte_len,
                         kind,
                         encoding,
                         line_ending,
@@ -827,10 +869,73 @@ impl FilepadApp {
     }
 
     pub fn save_tab(&mut self, idx: usize, save_as: bool, cx: &mut Context<Self>) -> bool {
-        if self.tabs.get(idx).is_some_and(|t| t.document.is_streaming) {
-            self.set_status("Cannot save a read-only streaming window");
-            cx.notify();
-            return false;
+        if let Some((source_path, read_only, offset, orig_len, replacement)) =
+            self.tabs.get(idx).and_then(|t| {
+                if t.document.is_streaming {
+                    Some((
+                        t.document.path.clone(),
+                        t.document.read_only,
+                        t.document.stream_offset,
+                        t.document.stream_window_bytes as u64,
+                        t.document.text.as_bytes().to_vec(),
+                    ))
+                } else {
+                    None
+                }
+            })
+        {
+            if read_only && !save_as {
+                self.set_status("Click 'Edit Window' to edit this streaming file");
+                cx.notify();
+                return false;
+            }
+            let Some(source_path) = source_path else {
+                self.set_status("Cannot save streaming tab without a source file");
+                cx.notify();
+                return false;
+            };
+            let target_path = if save_as {
+                let mut dialog = rfd::FileDialog::new();
+                if let Some(tab) = self.tabs.get(idx) {
+                    dialog = dialog.set_file_name(tab.document.display_name());
+                }
+                match dialog.save_file() {
+                    Some(p) => p,
+                    None => return false,
+                }
+            } else {
+                source_path.clone()
+            };
+            let new_window_len = replacement.len();
+            match splice_file_range(&source_path, &target_path, offset, orig_len, &replacement) {
+                Ok(new_total_len) => {
+                    if let Some(tab) = self.tabs.get_mut(idx) {
+                        if let Some(name) = target_path.file_name().and_then(|n| n.to_str()) {
+                            tab.document.title = name.to_string();
+                        }
+                        tab.document.path = Some(target_path.clone());
+                        tab.document.stream_window_bytes = new_window_len;
+                        tab.document.total_file_bytes = new_total_len;
+                        tab.document.dirty = false;
+                        tab.document.refresh_disk_mtime();
+                        tab.document.refresh_streaming_banner();
+                        tab.document.bump_revision();
+                    }
+                    self.record_recent(target_path);
+                    self.set_status(format!(
+                        "Saved window ({})",
+                        Document::format_size(new_total_len as usize)
+                    ));
+                    self.persist_session();
+                    cx.notify();
+                    return true;
+                }
+                Err(e) => {
+                    self.set_status(format!("Streaming save failed: {e}"));
+                    cx.notify();
+                    return false;
+                }
+            }
         }
         let existing_path = self.tabs.get(idx).and_then(|t| t.document.path.clone());
         let target_path = if save_as || existing_path.is_none() {
@@ -1374,14 +1479,17 @@ impl FilepadApp {
         self.jump_offset_query.clear();
         self.jump_offset_cursor = 0;
 
-        let Some((path_opt, total_bytes, is_streaming, view_mode)) = self.active_tab().map(|t| {
-            (
-                t.document.path.clone(),
-                t.document.byte_len() as u64,
-                t.document.is_streaming,
-                t.document.view_mode,
-            )
-        }) else {
+        let Some((path_opt, total_bytes, is_streaming, is_dirty, view_mode)) =
+            self.active_tab().map(|t| {
+                (
+                    t.document.path.clone(),
+                    t.document.byte_len() as u64,
+                    t.document.is_streaming,
+                    t.document.dirty,
+                    t.document.view_mode,
+                )
+            })
+        else {
             cx.notify();
             return;
         };
@@ -1407,22 +1515,31 @@ impl FilepadApp {
         if is_streaming
             && let Some(path) = path_opt
         {
-            match read_text_window(&path, target, STREAM_TEXT_WINDOW_BYTES) {
-                Ok((text, actual_offset, total_len)) => {
+            if is_dirty {
+                self.set_status("Save (Ctrl+S) or Reload to discard edits before switching windows");
+                cx.notify();
+                return;
+            }
+            match read_text_window_exact(&path, target, STREAM_TEXT_WINDOW_BYTES) {
+                Ok(win) => {
                     if let Some(tab) = self.active_tab_mut() {
-                        tab.document.text = text;
-                        tab.document.stream_offset = actual_offset;
-                        tab.document.stream_window_bytes = tab.document.text.len();
-                        tab.document.total_file_bytes = total_len;
+                        tab.document.text = win.text;
+                        tab.document.stream_offset = win.offset;
+                        tab.document.stream_window_bytes = win.raw_byte_len;
+                        tab.document.total_file_bytes = win.total_file_bytes;
                         tab.document.cursor_line = 0;
                         tab.document.cursor_col = 0;
+                        tab.document.undo_stack.clear();
+                        tab.document.redo_stack.clear();
+                        tab.document.clear_selection();
                         tab.scroll_offset_lines = 0;
                         tab.document.revision = tab.document.revision.wrapping_add(1);
+                        tab.document.refresh_streaming_banner();
                     }
                     self.set_status(format!(
                         "Jumped to {} (0x{:X})",
-                        Document::format_size(actual_offset as usize),
-                        actual_offset
+                        Document::format_size(win.offset as usize),
+                        win.offset
                     ));
                 }
                 Err(e) => self.set_status(format!("Jump failed: {e}")),
@@ -2141,6 +2258,7 @@ impl FilepadApp {
                     t.document.search_case_sensitive,
                     t.document.stream_offset,
                     t.document.stream_window_bytes as u64,
+                    t.document.dirty,
                 ))
             } else {
                 None
@@ -2190,8 +2308,14 @@ impl FilepadApp {
         }
 
         if need_stream_next
-            && let Some((path, query, case_sensitive, stream_offset, window_bytes)) = streaming_info
+            && let Some((path, query, case_sensitive, stream_offset, window_bytes, is_dirty)) =
+                streaming_info
         {
+            if is_dirty {
+                self.set_status("Save (Ctrl+S) or Reload to discard edits before switching windows");
+                cx.notify();
+                return;
+            }
             let opts = SearchOptions {
                 case_sensitive,
                 whole_word,
@@ -2204,15 +2328,16 @@ impl FilepadApp {
                 .or_else(|| search_file_next(&path, &query, opts, 0).ok().flatten());
             if let Some(hit_offset) = found {
                 let win_start = hit_offset.saturating_sub(256);
-                if let Ok((text, actual_offset, total_len)) =
-                    read_text_window(&path, win_start, STREAM_TEXT_WINDOW_BYTES)
+                if let Ok(win) = read_text_window_exact(&path, win_start, STREAM_TEXT_WINDOW_BYTES)
                     && let Some(tab) = self.active_tab_mut()
                 {
-                    let matches = find_matches_ex(&text, &query, opts);
-                    tab.document.text = text;
-                    tab.document.stream_offset = actual_offset;
-                    tab.document.stream_window_bytes = tab.document.text.len();
-                    tab.document.total_file_bytes = total_len;
+                    let matches = find_matches_ex(&win.text, &query, opts);
+                    tab.document.text = win.text;
+                    tab.document.stream_offset = win.offset;
+                    tab.document.stream_window_bytes = win.raw_byte_len;
+                    tab.document.total_file_bytes = win.total_file_bytes;
+                    tab.document.undo_stack.clear();
+                    tab.document.redo_stack.clear();
                     tab.document.revision = tab.document.revision.wrapping_add(1);
                     tab.document.search_match_index = 0;
                     if let Some(hit) = matches.first() {
@@ -2223,6 +2348,7 @@ impl FilepadApp {
                         tab.scroll_offset_lines = line.saturating_sub(5);
                     }
                     tab.document.clear_selection();
+                    tab.document.refresh_streaming_banner();
                     self.set_status(format!("Found match at 0x{hit_offset:X}"));
                     cx.notify();
                 }
@@ -4004,6 +4130,10 @@ impl Render for FilepadApp {
         let externally_changed = active_doc.is_some_and(|d| d.externally_changed);
         let is_focused = self.focus_handle.is_focused(window);
         let size_warning = active_doc.and_then(|d| d.file_size_warning.clone());
+        let streaming_can_edit = active_doc
+            .is_some_and(|d| d.is_streaming && !d.kind.is_binary());
+        let streaming_editing = active_doc.is_some_and(|d| d.is_streaming && !d.read_only);
+        let streaming_dirty = active_doc.is_some_and(|d| d.is_streaming && d.dirty);
 
         // For streaming files in Hex mode, read ONLY the current 1 KB page from disk.
         let streaming_hex_buf: Option<Vec<u8>> = active_doc.and_then(|doc| {
@@ -4054,6 +4184,7 @@ impl Render for FilepadApp {
         let e_side = cx.entity().clone();
         let e_sprev = cx.entity().clone();
         let e_snext = cx.entity().clone();
+        let e_sedit = cx.entity().clone();
         let e_mode = cx.entity().clone();
         let toolbar = render_toolbar(
             active_doc,
@@ -4096,6 +4227,9 @@ impl Render for FilepadApp {
                     move |_ev, _w, cx| {
                         e_sjmp.update(cx, |this, cx| this.toggle_jump_offset(cx));
                     }
+                }),
+                on_stream_edit: Box::new(move |_ev, _w, cx| {
+                    e_sedit.update(cx, |this, cx| this.toggle_streaming_edit(cx));
                 }),
                 on_mode: Box::new(move |mode, _w, cx| {
                     e_mode.update(cx, |this, cx| this.set_view_mode(mode, cx));
@@ -4815,18 +4949,108 @@ impl Render for FilepadApp {
             .child(toolbar);
 
         if let Some(warning) = size_warning {
-            root = root.child(
-                div()
-                    .w_full()
-                    .px(px(12.0))
-                    .py(px(5.0))
-                    .bg(theme.bg_elevated)
-                    .border_b_1()
-                    .border_color(theme.warning)
-                    .text_xs()
-                    .text_color(theme.warning)
-                    .child(warning),
-            );
+            let border_col = if streaming_editing {
+                theme.accent
+            } else {
+                theme.warning
+            };
+            let text_col = if streaming_editing {
+                theme.accent
+            } else {
+                theme.warning
+            };
+            let mut banner = div()
+                .w_full()
+                .px(px(12.0))
+                .py(px(5.0))
+                .bg(theme.bg_elevated)
+                .border_b_1()
+                .border_color(border_col)
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(div().text_xs().text_color(text_col).child(warning));
+
+            if streaming_can_edit {
+                let mut actions = div().flex().flex_row().items_center().gap(px(6.0));
+                if streaming_editing && streaming_dirty {
+                    let e_bsave = cx.entity().clone();
+                    let e_bdisc = cx.entity().clone();
+                    actions = actions
+                        .child(
+                            div()
+                                .id("banner-stream-save")
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .bg(theme.accent)
+                                .text_xs()
+                                .text_color(theme.bg_app)
+                                .cursor_pointer()
+                                .on_click(move |_ev, _w, cx| {
+                                    e_bsave.update(cx, |this, cx| this.save_active(false, cx));
+                                })
+                                .child("Save Window"),
+                        )
+                        .child(
+                            div()
+                                .id("banner-stream-discard")
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(theme.border_subtle)
+                                .text_xs()
+                                .text_color(theme.text_secondary)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(theme.bg_surface).text_color(theme.text_primary))
+                                .on_click(move |_ev, _w, cx| {
+                                    e_bdisc.update(cx, |this, cx| this.reload_active_from_disk(cx));
+                                })
+                                .child("Discard"),
+                        );
+                } else {
+                    let e_bedit = cx.entity().clone();
+                    actions = actions.child(
+                        div()
+                            .id("banner-stream-edit")
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(if streaming_editing {
+                                theme.bg_surface
+                            } else {
+                                theme.accent
+                            })
+                            .border_1()
+                            .border_color(if streaming_editing {
+                                theme.border_subtle
+                            } else {
+                                theme.accent
+                            })
+                            .text_xs()
+                            .text_color(if streaming_editing {
+                                theme.text_primary
+                            } else {
+                                theme.bg_app
+                            })
+                            .cursor_pointer()
+                            .on_click(move |_ev, _w, cx| {
+                                e_bedit.update(cx, |this, cx| this.toggle_streaming_edit(cx));
+                            })
+                            .child(if streaming_editing {
+                                "Read-Only"
+                            } else {
+                                "Edit Window"
+                            }),
+                    );
+                }
+                banner = banner.child(actions);
+            }
+
+            root = root.child(banner);
         }
 
         if let Some(fb) = find_bar {

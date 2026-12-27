@@ -19,6 +19,7 @@ pub struct ToolbarCallbacks {
     pub on_stream_prev: ToolbarAction,
     pub on_stream_jump: ToolbarAction,
     pub on_stream_next: ToolbarAction,
+    pub on_stream_edit: ToolbarAction,
     pub on_mode: ToolbarModeAction,
 }
 
@@ -53,12 +54,24 @@ pub fn render_toolbar(
         .unwrap_or_else(|| "Filepad".to_string());
 
     let can_format = doc
-        .map(|d| matches!(d.kind, FileKind::Json | FileKind::Xml | FileKind::Yaml | FileKind::Toml))
+        .map(|d| {
+            !d.read_only
+                && matches!(
+                    d.kind,
+                    FileKind::Json | FileKind::Xml | FileKind::Yaml | FileKind::Toml
+                )
+        })
         .unwrap_or(false);
     let can_undo = doc.map(|d| d.can_undo()).unwrap_or(false);
     let can_redo = doc.map(|d| d.can_redo()).unwrap_or(false);
     let supports_preview = doc.map(|d| d.kind.supports_preview()).unwrap_or(false);
     let is_streaming = doc.map(|d| d.is_streaming).unwrap_or(false);
+    let streaming_can_edit = doc
+        .map(|d| d.is_streaming && !d.kind.is_binary())
+        .unwrap_or(false);
+    let streaming_editing = doc
+        .map(|d| d.is_streaming && !d.read_only)
+        .unwrap_or(false);
     let stream_pct = doc
         .map(|d| {
             let pct = (d.stream_offset.saturating_mul(100)) / d.total_file_bytes.max(1);
@@ -79,6 +92,7 @@ pub fn render_toolbar(
     let on_stream_prev = cb.on_stream_prev;
     let on_stream_jump = cb.on_stream_jump;
     let on_stream_next = cb.on_stream_next;
+    let on_stream_edit = cb.on_stream_edit;
     let on_mode = std::rc::Rc::new(cb.on_mode);
 
     let mut mode_pills = div()
@@ -234,6 +248,19 @@ pub fn render_toolbar(
                         false,
                         on_stream_next,
                     ))
+                    .when(streaming_can_edit, |el| {
+                        el.child(action_btn(
+                            "tb-stream-edit",
+                            if streaming_editing {
+                                "Editing"
+                            } else {
+                                "Edit Window"
+                            },
+                            true,
+                            streaming_editing,
+                            on_stream_edit,
+                        ))
+                    })
                 })
                 .child(action_btn("tb-open", "Open", true, false, on_open))
                 .child(action_btn("tb-save", "Save", doc.is_some(), false, on_save))

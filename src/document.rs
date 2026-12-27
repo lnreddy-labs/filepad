@@ -596,11 +596,13 @@ impl Document {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn from_streaming(
         id: u64,
         path: PathBuf,
         total_file_bytes: u64,
         window_text: String,
+        stream_window_bytes: usize,
         kind: FileKind,
         encoding: Encoding,
         line_ending: LineEnding,
@@ -614,12 +616,7 @@ impl Document {
             .ok()
             .and_then(|m| m.modified().ok());
         let view_mode = kind.default_view_mode();
-        let stream_window_bytes = window_text.len();
-        let file_size_warning = Some(format!(
-            "Streaming mode ({}) — viewing disk window without loading entire file.",
-            Self::format_size(total_file_bytes as usize)
-        ));
-        Self {
+        let mut doc = Self {
             id,
             path: Some(path),
             title,
@@ -642,7 +639,7 @@ impl Document {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             selection_anchor: None,
-            file_size_warning,
+            file_size_warning: None,
             disk_modified,
             externally_changed: false,
             is_streaming: true,
@@ -654,7 +651,25 @@ impl Document {
             last_edit_kind: None,
             last_edit_time: None,
             last_edit_line: None,
+        };
+        doc.refresh_streaming_banner();
+        doc
+    }
+
+    pub fn refresh_streaming_banner(&mut self) {
+        if !self.is_streaming {
+            return;
         }
+        let size = Self::format_size(self.total_file_bytes as usize);
+        self.file_size_warning = Some(if self.read_only {
+            format!(
+                "Streaming mode ({size}) — viewing disk window without loading entire file."
+            )
+        } else {
+            format!(
+                "Streaming edit ({size}) — editing current disk window; Ctrl+S saves changes in place."
+            )
+        });
     }
 
     pub fn display_name(&self) -> &str {

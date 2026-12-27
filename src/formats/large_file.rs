@@ -1,6 +1,7 @@
-use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::formats::search::{SearchOptions, find_matches_ex};
 
@@ -11,8 +12,18 @@ pub const LARGE_FILE_STREAM_THRESHOLD: u64 = 16 * 1024 * 1024;
 pub const STREAM_TEXT_WINDOW_BYTES: usize = 256 * 1024;
 
 const SEARCH_CHUNK_BYTES: usize = 512 * 1024;
+const SPLICE_BUF_BYTES: usize = 1024 * 1024;
 const MAX_SEARCH_OVERLAP_BYTES: usize = 64 * 1024;
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", "dist", "build"];
+
+/// A UTF-8 aligned text window read from disk along with its exact raw byte span.
+#[derive(Debug, Clone)]
+pub struct TextWindow {
+    pub text: String,
+    pub offset: u64,
+    pub raw_byte_len: usize,
+    pub total_file_bytes: u64,
+}
 
 /// Seek to `offset` and read up to `len` raw bytes from `path` without loading the whole file.
 pub fn read_file_range(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u8>> {
@@ -28,14 +39,47 @@ pub fn read_file_range(path: &Path, offset: u64, len: usize) -> io::Result<Vec<u
     Ok(buf)
 }
 
-/// Read a UTF-8 lossy text window starting near `offset`.
-/// Returns `(decoded_text, actual_start_offset, total_file_len)`.
-/// When `offset > 0`, skips up to 3 leading UTF-8 continuation bytes so text starts cleanly.
-pub fn read_text_window(
+/// Trim any incomplete trailing multi-byte UTF-8 sequence from `bytes` so a mid-file window
+/// boundary never splits a UTF-8 codepoint.
+fn trim_incomplete_utf8_tail(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    if len == 0 {
+        return 0;
+    }
+    let lookback = len.min(4);
+    for back in 1..=lookback {
+        let idx = len - back;
+        let b = bytes[idx];
+        // Continuation byte (10xxxxxx): keep scanning backward for its lead byte.
+        if (b & 0xC0) == 0x80 {
+            continue;
+        }
+        let expected = if (b & 0x80) == 0 {
+            1
+        } else if (b & 0xE0) == 0xC0 {
+            2
+        } else if (b & 0xF0) == 0xE0 {
+            3
+        } else if (b & 0xF8) == 0xF0 {
+            4
+        } else {
+            1
+        };
+        if back < expected {
+            return idx;
+        }
+        return len;
+    }
+    len
+}
+
+/// Read a UTF-8 boundary-aligned text window starting near `offset`, tracking the exact
+/// raw byte span `[offset .. offset + raw_byte_len]` on disk so edits can be spliced back safely.
+pub fn read_text_window_exact(
     path: &Path,
     offset: u64,
     max_bytes: usize,
-) -> io::Result<(String, u64, u64)> {
+) -> io::Result<TextWindow> {
     let file = File::open(path)?;
     let total_len = file.metadata()?.len();
     drop(file);
@@ -48,9 +92,128 @@ pub fn read_text_window(
             skip += 1;
         }
     }
+    let hit_eof = clamped.saturating_add(bytes.len() as u64) >= total_len;
+    let body = &bytes[skip..];
+    let valid_end = if hit_eof {
+        body.len()
+    } else {
+        trim_incomplete_utf8_tail(body)
+    };
+    let slice = &body[..valid_end];
     let actual_start = clamped + skip as u64;
-    let text = String::from_utf8_lossy(&bytes[skip..]).into_owned();
-    Ok((text, actual_start, total_len))
+    let text = String::from_utf8_lossy(slice).into_owned();
+    Ok(TextWindow {
+        text,
+        offset: actual_start,
+        raw_byte_len: slice.len(),
+        total_file_bytes: total_len,
+    })
+}
+
+/// Read a UTF-8 lossy text window starting near `offset`.
+/// Returns `(decoded_text, actual_start_offset, total_file_len)`.
+/// When `offset > 0`, skips up to 3 leading UTF-8 continuation bytes so text starts cleanly.
+pub fn read_text_window(
+    path: &Path,
+    offset: u64,
+    max_bytes: usize,
+) -> io::Result<(String, u64, u64)> {
+    let win = read_text_window_exact(path, offset, max_bytes)?;
+    Ok((win.text, win.offset, win.total_file_bytes))
+}
+
+/// Replace the byte range `[offset .. offset + original_len]` in `source_path` with `replacement`
+/// bytes and write the full file to `dest_path` using streaming I/O (low memory usage even for
+/// hundreds of megabytes). Writes to a sibling temporary file and atomically renames on success.
+/// Returns the new total file size in bytes.
+pub fn splice_file_range(
+    source_path: &Path,
+    dest_path: &Path,
+    offset: u64,
+    original_len: u64,
+    replacement: &[u8],
+) -> io::Result<u64> {
+    let mut source = File::open(source_path)?;
+    let total_len = source.metadata()?.len();
+    let end_offset = offset.checked_add(original_len).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "Window byte range overflow")
+    })?;
+    if offset > total_len || end_offset > total_len {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Window range exceeds file size (file may have changed on disk)",
+        ));
+    }
+
+    let parent = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+
+    let (tmp_path, tmp_file) = {
+        let mut created = None;
+        for attempt in 0..16u32 {
+            let candidate = parent.join(format!(".filepad_splice_{pid}_{nanos}_{attempt}.tmp"));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    created = Some((candidate, f));
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        created.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Could not create temporary file for streaming save",
+            )
+        })?
+    };
+
+    let write_res: io::Result<()> = (|| {
+        let mut writer = BufWriter::with_capacity(SPLICE_BUF_BYTES, tmp_file);
+        if offset > 0 {
+            let mut prefix = Read::by_ref(&mut source).take(offset);
+            io::copy(&mut prefix, &mut writer)?;
+        }
+        writer.write_all(replacement)?;
+        if end_offset < total_len {
+            source.seek(SeekFrom::Start(end_offset))?;
+            io::copy(&mut source, &mut writer)?;
+        }
+        writer.flush()?;
+        let inner = writer.into_inner().map_err(|e| e.into_error())?;
+        inner.sync_all()?;
+        Ok(())
+    })();
+
+    // Close source before rename (required on Windows when source_path == dest_path).
+    drop(source);
+
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    if let Err(e) = fs::rename(&tmp_path, dest_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    let suffix_len = total_len - end_offset;
+    Ok(offset
+        .saturating_add(replacement.len() as u64)
+        .saturating_add(suffix_len))
 }
 
 /// Search across an entire file on disk using overlapping 512 KB chunks so matches spanning
@@ -118,7 +281,7 @@ fn search_file_streaming_chunked(
         }
         file.seek(SeekFrom::Start(pos))?;
         buf.clear();
-        file.by_ref().take(to_read as u64).read_to_end(&mut buf)?;
+        Read::by_ref(&mut file).take(to_read as u64).read_to_end(&mut buf)?;
         if buf.is_empty() {
             break;
         }
@@ -263,6 +426,49 @@ mod tests {
         // Empty query and invalid regex safely return empty.
         assert!(search_file_streaming(&p, "", plain, 0, 10).unwrap().is_empty());
         assert!(search_file_streaming(&p, "[unclosed", rx, 0, 10).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn text_window_exact_trims_incomplete_utf8_tail_and_splices_losslessly() {
+        let dir = std::env::temp_dir().join(format!("filepad_splice_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("utf8.txt");
+        // "hello " (6) + "café" (5: c a f 0xC3 0xA9) + " world" (6) = 17 bytes.
+        fs::write(&p, "hello café world").unwrap();
+
+        // Reading 10 bytes stops right after 0xC3 (incomplete 'é'); tail must be trimmed to 9 bytes ("hello caf").
+        let win = read_text_window_exact(&p, 0, 10).unwrap();
+        assert_eq!(win.offset, 0);
+        assert_eq!(win.text, "hello caf");
+        assert_eq!(win.raw_byte_len, 9);
+        assert_eq!(win.total_file_bytes, 17);
+
+        // Splice a longer replacement into the middle window (replacing "hello caf" -> "hi there, caf").
+        let new_len = splice_file_range(
+            &p,
+            &p,
+            win.offset,
+            win.raw_byte_len as u64,
+            b"hi there, caf",
+        )
+        .unwrap();
+        let updated = fs::read_to_string(&p).unwrap();
+        assert_eq!(updated, "hi there, café world");
+        assert_eq!(new_len, updated.len() as u64);
+
+        // Splice a shorter replacement into a new destination (Save As).
+        let dest = dir.join("copy.txt");
+        let copy_len = splice_file_range(&p, &dest, 0, 10, b"X").unwrap();
+        let copied = fs::read_to_string(&dest).unwrap();
+        assert_eq!(copied, "Xcafé world");
+        assert_eq!(copy_len, copied.len() as u64);
+
+        // Out-of-bounds range must return an error without touching the file.
+        assert!(splice_file_range(&p, &p, 0, 9999, b"bad").is_err());
+        assert_eq!(fs::read_to_string(&p).unwrap(), "hi there, café world");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
