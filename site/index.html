@@ -1,0 +1,774 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Filepad — Open a 200 MB Log in Milliseconds</title>
+    <meta
+      name="description"
+      content="Filepad is a 7.5 MB native Rust + GPUI editor for logs, CSV, JSON, SQLite, ZIP, Markdown, and hex. Open 200 MB+ files instantly with in-place streaming window editing. No Electron."
+    />
+    <meta property="og:title" content="Filepad — Open a 200 MB Log in Milliseconds" />
+    <meta
+      property="og:description"
+      content="One 7.5 MB native editor for logs, CSV, JSON, SQLite, ZIP and hex. Open and edit 200 MB+ files natively with zero Electron bloat."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="theme-color" content="#0b0e14" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/assets/fonts.css" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#top">Skip to main content</a>
+
+    <header class="site-header">
+      <div class="container header-inner">
+        <a href="#top" class="brand" id="nav-brand">
+          <img src="/favicon.svg" alt="" width="28" height="28" class="brand-icon" />
+          <span class="brand-name">Filepad</span>
+        </a>
+
+        <nav class="main-nav" aria-label="Primary navigation">
+          <a href="#large-files" id="nav-features">Features</a>
+          <a href="#formats" id="nav-formats">Formats</a>
+          <a href="#shortcuts" id="nav-shortcuts">Shortcuts</a>
+          <a href="#download" id="nav-releases">Releases</a>
+        </nav>
+
+        <div class="header-actions">
+          <a
+            href="https://github.com/lnreddy-labs/filepad"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="header-github"
+            id="nav-github"
+            aria-label="Filepad on GitHub"
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+            </svg>
+            <span class="header-github-label">GitHub</span>
+          </a>
+
+          <a
+            href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip"
+            class="btn btn-primary btn-nav-cta"
+            id="nav-download-cta"
+            data-download-link
+          >
+            Download
+          </a>
+
+          <button
+            type="button"
+            class="mobile-menu-btn"
+            id="mobile-menu-btn"
+            aria-label="Toggle navigation menu"
+            aria-expanded="false"
+            aria-controls="mobile-nav-drawer"
+          >
+            <span class="hamburger-bar"></span>
+            <span class="hamburger-bar"></span>
+            <span class="hamburger-bar"></span>
+          </button>
+        </div>
+      </div>
+
+      <nav class="mobile-nav-drawer" id="mobile-nav-drawer" aria-label="Mobile navigation" hidden>
+        <div class="container mobile-nav-inner">
+          <a href="#large-files">Features</a>
+          <a href="#formats">Formats</a>
+          <a href="#shortcuts">Shortcuts</a>
+          <a href="#download">Releases</a>
+          <a href="https://github.com/lnreddy-labs/filepad" target="_blank" rel="noopener noreferrer">
+            GitHub
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 17 17 7M7 7h10v10" />
+            </svg>
+          </a>
+        </div>
+      </nav>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="container hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow">
+              <span class="eyebrow-dot" aria-hidden="true"></span>
+              OPEN SOURCE &middot; NATIVE RUST
+            </p>
+            <h1>Open a 200 MB log in milliseconds.</h1>
+            <p class="hero-lead">
+              One 7.5 MB native editor for logs, CSV, JSON, SQLite, ZIP and hex. No Electron.
+            </p>
+
+            <div class="hero-actions">
+              <a
+                href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip"
+                class="btn btn-primary btn-hero-download"
+                id="hero-download-btn"
+                data-download-link
+              >
+                <span class="btn-title">Download for Windows</span>
+                <span class="btn-meta" data-release-meta>v0.4.0 &middot; 7.5 MB &middot; x86_64</span>
+              </a>
+              <a
+                href="https://github.com/lnreddy-labs/filepad"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="btn btn-ghost btn-hero-secondary"
+                id="hero-github-btn"
+              >
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                  <path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12" />
+                </svg>
+                <span>View on GitHub</span>
+              </a>
+            </div>
+
+            <p class="hero-caption">
+              <a href="#download">macOS &amp; Linux: build from source</a>
+            </p>
+
+            <ul class="hero-chips" aria-label="Key specifications">
+              <li class="stat-chip"><span data-asset-size>7.5 MB</span> binary</li>
+              <li class="stat-chip">15+ formats</li>
+              <li class="stat-chip">256 KB windows</li>
+              <li class="stat-chip">No Electron</li>
+            </ul>
+          </div>
+
+          <div class="hero-visual" aria-label="Filepad desktop workspace preview">
+            <div class="hero-glow" aria-hidden="true"></div>
+            <div class="hero-app-window">
+              <div class="hero-win-chrome">
+                <div class="window-dots" aria-hidden="true">
+                  <span class="dot-red"></span>
+                  <span class="dot-amber"></span>
+                  <span class="dot-green"></span>
+                </div>
+                <div class="hero-tab-strip">
+                  <button type="button" class="hero-tab is-active" data-jump-demo="log">
+                    <span class="file-dot dot-log" aria-hidden="true"></span>
+                    <span class="hero-tab-name">production.log</span>
+                    <span class="hero-tab-size">214 MB</span>
+                  </button>
+                  <button type="button" class="hero-tab" data-jump-demo="csv">
+                    <span class="file-dot dot-csv" aria-hidden="true"></span>
+                    <span class="hero-tab-name">orders.csv</span>
+                  </button>
+                  <button type="button" class="hero-tab" data-jump-demo="json">
+                    <span class="file-dot dot-json" aria-hidden="true"></span>
+                    <span class="hero-tab-name">service.json</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="hero-win-toolbar">
+                <span class="hero-breadcrumb">logs <span class="bc-sep">/</span> <strong>production.log</strong></span>
+                <div class="hero-seg" role="group" aria-label="Jump to view">
+                  <button type="button" class="hero-seg-btn is-active" data-jump-demo="log">Raw</button>
+                  <button type="button" class="hero-seg-btn" data-jump-demo="log" data-jump-mode="filtered">Filtered</button>
+                  <button type="button" class="hero-seg-btn" data-jump-demo="hex">Hex</button>
+                </div>
+              </div>
+
+              <div class="hero-stream-bar">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M1 8h3l2-5 4 10 2-5h3" />
+                </svg>
+                <span>Streaming &middot; window 12% of 214.6 MB</span>
+              </div>
+
+              <div class="hero-win-body">
+                <div class="hero-code" aria-hidden="true">
+                  <div class="hl-line"><span class="hl-ln">104820</span><span class="hl-ts">2024-02-13T10:48:22</span><span class="hl-lvl lvl-info">[INFO]</span><span class="hl-msg">DB query executed in 1.4ms</span></div>
+                  <div class="hl-line"><span class="hl-ln">104821</span><span class="hl-ts">2024-02-13T10:48:22</span><span class="hl-lvl lvl-warn">[WARN]</span><span class="hl-msg">Connection pool warning: max reached</span></div>
+                  <div class="hl-line hl-err"><span class="hl-ln">104822</span><span class="hl-ts">2024-02-13T10:48:22</span><span class="hl-lvl lvl-error">[ERROR]</span><span class="hl-msg">Failed to parse chunk at 0x4f2a</span></div>
+                  <div class="hl-line"><span class="hl-ln">104823</span><span class="hl-ts">2024-02-13T10:48:23</span><span class="hl-lvl lvl-info">[INFO]</span><span class="hl-msg">Streaming batch processed (256 KB)</span></div>
+                  <div class="hl-line"><span class="hl-ln">104824</span><span class="hl-ts">2024-02-13T10:48:23</span><span class="hl-lvl lvl-info">[INFO]</span><span class="hl-msg">Log rotation check complete</span></div>
+                  <div class="hl-line"><span class="hl-ln">104825</span><span class="hl-ts">2024-02-13T10:48:24</span><span class="hl-lvl lvl-info">[INFO]</span><span class="hl-msg">UTF-8 boundary aligned at 0x1a0000</span></div>
+                  <div class="hl-line"><span class="hl-ln">104826</span><span class="hl-ts">2024-02-13T10:48:24</span><span class="hl-lvl lvl-info">[INFO]</span><span class="hl-msg">DB query executed in 1.1ms</span></div>
+                  <div class="hl-line"><span class="hl-ln">104827</span><span class="hl-ts">2024-02-13T10:48:25</span><span class="hl-lvl lvl-warn">[WARN]</span><span class="hl-msg">Retry scheduled attempt=1/3 delay=1000ms</span></div>
+                  <div class="hl-line hl-err"><span class="hl-ln">104828</span><span class="hl-ts">2024-02-13T10:48:25</span><span class="hl-lvl lvl-error">[ERROR]</span><span class="hl-msg">Upstream timeout target=cache-01:6379</span></div>
+                  <div class="hl-line"><span class="hl-ln">104829</span><span class="hl-ts">2024-02-13T10:48:26</span><span class="hl-lvl lvl-info">[INFO]</span><span class="hl-msg">Cache fallback route=redis &rarr; local_mem</span></div>
+                  <div class="hl-line"><span class="hl-ln">104830</span><span class="hl-ts">2024-02-13T10:48:26</span><span class="hl-lvl lvl-info">[INFO]</span><span class="hl-msg">GET /api/v1/health status=200 1.8ms</span></div>
+                  <div class="hl-line"><span class="hl-ln">104831</span><span class="hl-ts">2024-02-13T10:48:27</span><span class="hl-lvl lvl-info">[INFO]</span><span class="hl-msg">Scheduler heartbeat active_jobs=4</span></div>
+                </div>
+                <div class="hero-minimap" aria-hidden="true">
+                  <div class="hm-band" style="top:12%;height:14%"></div>
+                  <span class="hm-tick hm-info" style="top:6%"></span>
+                  <span class="hm-tick hm-warn" style="top:15%"></span>
+                  <span class="hm-tick hm-err" style="top:21%"></span>
+                  <span class="hm-tick hm-info" style="top:30%"></span>
+                  <span class="hm-tick hm-info" style="top:37%"></span>
+                  <span class="hm-tick hm-warn" style="top:46%"></span>
+                  <span class="hm-tick hm-err" style="top:54%"></span>
+                  <span class="hm-tick hm-err" style="top:56%"></span>
+                  <span class="hm-tick hm-info" style="top:66%"></span>
+                  <span class="hm-tick hm-warn" style="top:73%"></span>
+                  <span class="hm-tick hm-err" style="top:84%"></span>
+                  <span class="hm-tick hm-info" style="top:91%"></span>
+                </div>
+              </div>
+
+              <div class="hero-win-status">
+                <span>Ln 1, Col 1 &middot; UTF-8 &middot; LF &middot; 214.6 MB</span>
+                <button type="button" class="hero-try-link" data-jump-demo="log">Try live demo &darr;</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section demo-section" id="interactive-demo">
+        <div class="container">
+          <div class="section-head section-head-center">
+            <p class="eyebrow">TRY IT</p>
+            <h2>One window. Every format.</h2>
+          </div>
+
+          <div class="demo-window-wrap">
+            <div class="demo-glow" aria-hidden="true"></div>
+            <div
+              class="demo-window"
+              id="demo-window"
+              data-theme="dark"
+              aria-label="Interactive Filepad workspace demo"
+            >
+              <div class="demo-chrome">
+                <div class="window-dots demo-dots" aria-hidden="true">
+                  <span class="dot-red"></span>
+                  <span class="dot-amber"></span>
+                  <span class="dot-green"></span>
+                </div>
+                <span class="demo-window-title">Filepad &mdash; Workspace</span>
+                <button
+                  type="button"
+                  class="demo-theme-btn"
+                  id="demo-theme-toggle"
+                  aria-pressed="false"
+                  title="Toggle Dark or Light preview theme"
+                >
+                  <svg class="theme-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="4" />
+                    <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+                  </svg>
+                  <span class="theme-label">Theme: Dark</span>
+                </button>
+              </div>
+
+              <div class="demo-shell">
+                <nav
+                  id="demo-file-list"
+                  class="demo-sidebar"
+                  role="tablist"
+                  aria-label="Sample files"
+                >
+                  <button
+                    type="button"
+                    class="demo-file-btn is-active"
+                    role="tab"
+                    aria-selected="true"
+                    data-file="log"
+                    id="demo-file-log"
+                  >
+                    <span class="file-dot dot-log" aria-hidden="true"></span>
+                    <span class="demo-file-name">production.log</span>
+                    <span class="demo-file-size">214 MB</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="demo-file-btn"
+                    role="tab"
+                    aria-selected="false"
+                    data-file="csv"
+                    id="demo-file-csv"
+                  >
+                    <span class="file-dot dot-csv" aria-hidden="true"></span>
+                    <span class="demo-file-name">orders.csv</span>
+                    <span class="demo-file-size">48 KB</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="demo-file-btn"
+                    role="tab"
+                    aria-selected="false"
+                    data-file="json"
+                    id="demo-file-json"
+                  >
+                    <span class="file-dot dot-json" aria-hidden="true"></span>
+                    <span class="demo-file-name">service.json</span>
+                    <span class="demo-file-size">6 KB</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="demo-file-btn"
+                    role="tab"
+                    aria-selected="false"
+                    data-file="hex"
+                    id="demo-file-hex"
+                  >
+                    <span class="file-dot dot-hex" aria-hidden="true"></span>
+                    <span class="demo-file-name">firmware.bin</span>
+                    <span class="demo-file-size">2 MB</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="demo-file-btn"
+                    role="tab"
+                    aria-selected="false"
+                    data-file="md"
+                    id="demo-file-md"
+                  >
+                    <span class="file-dot dot-md" aria-hidden="true"></span>
+                    <span class="demo-file-name">notes.md</span>
+                    <span class="demo-file-size">14 KB</span>
+                  </button>
+                </nav>
+
+                <div class="demo-main">
+                  <div class="demo-toolbar">
+                    <div class="demo-breadcrumb-wrap">
+                      <svg class="demo-file-glyph" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M4 2h5.5L13 5.5V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Z" />
+                        <path d="M9.5 2v3.5H13" />
+                      </svg>
+                      <span class="demo-breadcrumb" id="demo-breadcrumb">logs / production.log</span>
+                    </div>
+
+                    <div class="demo-toolbar-controls">
+                      <div
+                        class="demo-mode-group"
+                        id="demo-mode-group"
+                        role="radiogroup"
+                        aria-label="View mode"
+                      >
+                        <button type="button" class="demo-mode-btn is-active" role="radio" aria-checked="true" data-mode="raw">Raw</button>
+                        <button type="button" class="demo-mode-btn" role="radio" aria-checked="false" data-mode="filtered">Filtered</button>
+                      </div>
+
+                      <div class="demo-pager" id="demo-pager">
+                        <button
+                          type="button"
+                          class="demo-pager-btn"
+                          id="demo-prev-window"
+                          aria-label="Previous window"
+                          title="Previous 256 KB window"
+                        >
+                          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+                            <path d="M10.5 3.2 5.2 8l5.3 4.8V3.2Z" />
+                          </svg>
+                        </button>
+                        <span class="demo-pager-label" id="demo-pager-label">Window 12 of 840</span>
+                        <button
+                          type="button"
+                          class="demo-pager-btn"
+                          id="demo-next-window"
+                          aria-label="Next window"
+                          title="Next 256 KB window"
+                        >
+                          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden="true">
+                            <path d="M5.5 3.2 10.8 8l-5.3 4.8V3.2Z" />
+                          </svg>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        class="demo-edit-btn"
+                        id="demo-edit-toggle"
+                        aria-pressed="false"
+                      >
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                          <path d="M12 20h9" />
+                          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                        </svg>
+                        <span class="demo-edit-label">Edit window</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="demo-banner" id="demo-banner" role="status" aria-live="polite">
+                    Streaming disk window 12 of 840 (256 KB slice at offset 0x002C0000) &mdash; 214.6 MB file never fully loaded into RAM.
+                  </div>
+
+                  <div class="demo-filter-bar" id="demo-filter-bar">
+                    <div class="demo-filter-chips" id="demo-filter-chips"></div>
+
+                    <div class="demo-search-box">
+                      <svg class="demo-search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="11" cy="11" r="8" />
+                        <path d="m21 21-4.3-4.3" />
+                      </svg>
+                      <input
+                        id="demo-search-input"
+                        type="search"
+                        placeholder="Search entire file…"
+                        aria-label="Search file content"
+                        autocomplete="off"
+                      />
+                      <span class="demo-search-count" id="demo-search-count" aria-live="polite"></span>
+                      <kbd class="demo-search-kbd">Ctrl+Shift+F</kbd>
+                    </div>
+                  </div>
+
+                  <div class="demo-viewport-shell">
+                    <div class="demo-viewport" id="demo-viewport">
+                      <div class="demo-content" id="demo-content"></div>
+
+                      <div class="demo-editor-wrap" id="demo-editor-wrap" hidden>
+                        <div class="demo-edit-gutter" id="demo-edit-gutter" aria-hidden="true"></div>
+                        <div class="demo-edit-stack" id="demo-edit-stack">
+                          <pre class="demo-edit-highlight" id="demo-edit-highlight" aria-hidden="true"></pre>
+                          <textarea
+                            class="demo-edit-textarea"
+                            id="demo-edit-textarea"
+                            spellcheck="false"
+                            autocomplete="off"
+                            autocapitalize="off"
+                            aria-label="Edit window buffer"
+                          ></textarea>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      class="demo-minimap"
+                      id="demo-minimap"
+                      role="slider"
+                      tabindex="0"
+                      aria-label="Jump to window using log error density minimap"
+                      aria-valuemin="1"
+                      aria-valuemax="840"
+                      aria-valuenow="12"
+                    ></div>
+                  </div>
+
+                  <div class="demo-statusbar">
+                    <div class="demo-status-left">
+                      <span id="demo-status-type">Log</span>
+                      <span id="demo-status-encoding">UTF-8</span>
+                      <span id="demo-status-eol">LF</span>
+                    </div>
+                    <div class="demo-status-right">
+                      <span id="demo-status-cursor">Ln 1, Col 1</span>
+                      <span id="demo-status-size">214.6 MB</span>
+                      <span class="demo-status-mode" id="demo-status-mode">
+                        <span class="status-dot" aria-hidden="true"></span>
+                        Streaming
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p class="demo-keyhints" aria-label="Demo keyboard shortcuts">
+            <span><kbd>Ctrl+P</kbd> open</span>
+            <span class="hint-sep" aria-hidden="true">&middot;</span>
+            <span><kbd>Ctrl+1&ndash;4</kbd> switch view</span>
+            <span class="hint-sep" aria-hidden="true">&middot;</span>
+            <span><kbd>Ctrl+G</kbd> go to line</span>
+          </p>
+        </div>
+      </section>
+
+      <section class="section" id="large-files">
+        <div class="container">
+          <div class="section-head">
+            <p class="eyebrow">Engineered for Scale</p>
+            <h2>Open and edit 200 MB+ files without freezing your machine.</h2>
+            <p class="section-lead">
+              Most editors try to load the entire file into RAM and stall on every keystroke.
+              Filepad switches automatically to disk-window streaming above 16 MB&mdash;and lets you
+              edit any text window in place with atomic saves.
+            </p>
+          </div>
+
+          <div class="arch-grid">
+            <article class="arch-card">
+              <span class="step-num">01</span>
+              <h3>Instant 256 KB Disk Windows</h3>
+              <p>
+                Files over 16 MB open immediately by reading a UTF-8 boundary-aligned 256 KB slice
+                from disk. Jump to any byte offset, hex address, or percentage in one keystroke.
+              </p>
+            </article>
+            <article class="arch-card">
+              <span class="step-num">02</span>
+              <h3>Full-File Streaming Search</h3>
+              <p>
+                Search across the entire file on disk using overlapping 512 KB chunks&mdash;plain
+                text, case-sensitive, whole-word, or regular expressions&mdash;without missing
+                boundary matches.
+              </p>
+            </article>
+            <article class="arch-card">
+              <span class="step-num">03</span>
+              <h3>In-Place Window Editing &amp; Atomic Save</h3>
+              <p>
+                Click <strong>Edit window</strong> on any text, log, CSV, JSON, or code file. When
+                you press <code>Ctrl+S</code>, Filepad streams prefix + edited slice + suffix to a
+                sibling temp file and atomically replaces the original.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-alt" id="formats">
+        <div class="container">
+          <div class="section-head">
+            <p class="eyebrow">Built-In Format Intelligence</p>
+            <h2>Every file gets the right view&mdash;automatically.</h2>
+            <p class="section-lead">
+              Extension, shebang, and content sniffing detect your file type, encoding (UTF-8, BOM,
+              UTF-16 LE/BE, Windows-1252), and line endings (LF, CRLF, CR, Mixed) on open.
+            </p>
+          </div>
+
+          <div class="feature-grid">
+            <article class="feature-card">
+              <div class="feature-icon accent-amber" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="16 18 22 12 16 6" />
+                  <polyline points="8 6 2 12 8 18" />
+                </svg>
+              </div>
+              <h3>Code &amp; Multi-Cursor Editing</h3>
+              <p>
+                Syntax highlighting, bracket pair matching, <code>Alt+Click</code> multi-cursor and
+                column block editing, delta undo/redo, word wrap, and regex Find &amp; Replace.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-green" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="M3 9h18M3 15h18M9 3v18" />
+                </svg>
+              </div>
+              <h3>CSV &amp; TSV Table Editor</h3>
+              <p>
+                Automatic delimiter sniffing, sticky headers, column sorting, inline cell editing
+                with RFC-4180 quoting, plus one-click export to JSON or Markdown tables.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-blue" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5c0 1.1.9 2 2 2h1" />
+                  <path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1" />
+                </svg>
+              </div>
+              <h3>JSON, YAML, TOML &amp; XML</h3>
+              <p>
+                Collapsible tree explorer, live line/column syntax validation banners, one-click
+                pretty-print formatting, and JSON minification.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-red" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 12h4l3-8 4 16 3-8h4" />
+                </svg>
+              </div>
+              <h3>Color-Coded Log Viewer</h3>
+              <p>
+                Automatic level classification (<code>ERROR</code>, <code>WARN</code>,
+                <code>INFO</code>, <code>DEBUG</code>, <code>TRACE</code>), filter chips with
+                counts, and live file-follow tailing.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-teal" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                  <path d="M9 9h2v2H9zM13 9h2v2h-2zM9 13h2v2H9zM13 13h2v2h-2z" />
+                </svg>
+              </div>
+              <h3>Hex + ASCII Inspector</h3>
+              <p>
+                Paginated 16-byte hex dump for binary or streaming files with live byte inspector
+                (uint8/16/32 LE &amp; BE, float32) and hex/ASCII search.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-purple" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <ellipse cx="12" cy="5" rx="9" ry="3" />
+                  <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5" />
+                  <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3" />
+                </svg>
+              </div>
+              <h3>Markdown, Images, ZIP &amp; SQLite</h3>
+              <p>
+                Side-by-side Markdown preview, PNG/JPEG/GIF/BMP image metadata viewer, ZIP archive
+                entry browser, and read-only paginated SQLite table explorer.
+              </p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="shortcuts">
+        <div class="container">
+          <div class="section-head">
+            <p class="eyebrow">Keyboard-First Workflow</p>
+            <h2>Designed to stay out of your way.</h2>
+          </div>
+
+          <div class="shortcuts-grid">
+            <div class="shortcut-row"><kbd>Ctrl+P</kbd><span>Quick Open files in workspace</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+Shift+P</kbd><span>Command Palette</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+F / Ctrl+H</kbd><span>Find &amp; Replace (Regex / Whole Word)</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+Shift+F</kbd><span>Find in Files across folder</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+G</kbd><span>Go to Line or Jump to Offset / %</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+1..4</kbd><span>Switch Raw / Preview / Split / Hex</span></div>
+            <div class="shortcut-row"><kbd>Alt+Click</kbd><span>Add cursor / Column block select</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+Shift+T</kbd><span>Toggle Dark &amp; Light themes</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section section-alt" id="download">
+        <div class="container">
+          <div class="download-panel">
+            <div class="download-main">
+              <p class="eyebrow">Latest Release</p>
+              <h2>Download Filepad <span data-release-tag>v0.4.0</span></h2>
+              <p class="download-desc">
+                Portable Windows x86_64 archive (<span data-asset-size>7.5 MB</span>)&mdash;unzip
+                and run <code>filepad.exe</code> with zero installer or runtime dependencies.
+              </p>
+
+              <ul class="release-highlights" id="release-highlights">
+                <li>In-place streaming window editing for 16 MB &ndash; 200 MB+ text files with atomic save</li>
+                <li>Multi-cursor and column block editing with Alt+Click and Alt+Drag</li>
+                <li>Streaming search and instant jump to byte offset or percentage</li>
+                <li>Built-in viewers for Images, ZIP archives, SQLite databases, and editable CSV tables</li>
+              </ul>
+
+              <div class="download-buttons">
+                <a
+                  href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip"
+                  class="btn btn-primary btn-lg"
+                  id="download-zip-btn"
+                  data-download-link
+                >
+                  Download filepad-windows-x86_64.zip
+                </a>
+                <a
+                  href="https://github.com/lnreddy-labs/filepad/releases"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-ghost btn-lg"
+                  id="all-releases-btn"
+                  data-all-releases-url
+                >
+                  All Releases
+                </a>
+              </div>
+
+              <div class="download-sublinks">
+                <a
+                  href="https://github.com/lnreddy-labs/filepad/releases/tag/v0.4.0"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-release-url
+                >
+                  Release notes (<span data-release-tag>v0.4.0</span>)
+                </a>
+                <span aria-hidden="true">&middot;</span>
+                <a
+                  href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip.sha256"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-sha256-url
+                >
+                  .sha256 file
+                </a>
+              </div>
+            </div>
+
+            <div class="download-verify">
+              <div class="verify-block">
+                <div class="verify-header">
+                  <span>SHA-256 Checksum</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    id="copy-sha-btn"
+                    data-copy-target="release-sha256"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <code class="checksum" id="release-sha256">173a557e7dab54cb3b6e6777b181a029f0853643f0a575031f455893e548f969</code>
+              </div>
+
+              <div class="verify-block">
+                <div class="verify-header">
+                  <span>Build from Source (Windows / Linux / macOS)</span>
+                  <button
+                    type="button"
+                    class="copy-btn"
+                    id="copy-cargo-btn"
+                    data-copy-target="build-cmd"
+                  >
+                    Copy
+                  </button>
+                </div>
+                <pre class="code-snippet"><code id="build-cmd">git clone https://github.com/lnreddy-labs/filepad.git
+cd filepad
+cargo build --release</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div class="footer-brand">
+          <img src="/favicon.svg" alt="" width="20" height="20" />
+          <strong>Filepad</strong>
+          <span class="footer-sep">&middot;</span>
+          <span class="footer-note">Fast native multi-format desktop editor</span>
+        </div>
+        <div class="footer-links">
+          <a href="https://github.com/lnreddy-labs/filepad" target="_blank" rel="noopener noreferrer">Repository</a>
+          <a href="https://github.com/lnreddy-labs/filepad/releases" target="_blank" rel="noopener noreferrer" data-all-releases-url>Releases</a>
+          <a href="https://github.com/lnreddy-labs/filepad/issues" target="_blank" rel="noopener noreferrer">Issues</a>
+          <a href="https://github.com/lnreddy-labs/filepad/blob/master/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture</a>
+        </div>
+      </div>
+    </footer>
+
+    <div class="mobile-download-bar" aria-label="Quick download">
+      <div class="mobile-bar-info">
+        <span class="mobile-bar-title">Filepad <span data-release-tag>v0.4.0</span></span>
+        <span class="mobile-bar-meta" data-mobile-bar-meta>Windows &middot; 7.5 MB</span>
+      </div>
+      <a
+        href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip"
+        class="btn btn-primary mobile-bar-btn"
+        data-download-link
+      >
+        Download
+      </a>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>
