@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=FilePad
+GenericName=Multi-Format Text Editor
+Comment=Fast, native desktop Notepad alternative for logs, code, JSON, CSV, Markdown, SQLite, archives, and hex
+Exec=filepad %F
+Icon=io.github.lnreddy_labs.filepad
+Terminal=false
+StartupNotify=true
+StartupWMClass=filepad
+Categories=Utility;TextEditor;Development;
+Keywords=notepad;text;editor;code;log;csv;json;markdown;hex;sqlite;zip;
+MimeType=text/plain;text/markdown;text/csv;text/tab-separated-values;text/html;text/css;text/xml;text/x-log;text/x-csrc;text/x-c++src;text/x-python;text/x-rust;text/x-go;text/x-java;text/x-shellscript;application/json;application/xml;application/x-yaml;application/toml;application/javascript;application/typescript;application/sql;application/vnd.sqlite3;application/x-sqlite3;application/zip;application/x-tar;application/gzip;application/zstd;application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;application/vnd.oasis.opendocument.spreadsheet;image/png;image/jpeg;image/gif;image/webp;image/bmp;image/x-icon;

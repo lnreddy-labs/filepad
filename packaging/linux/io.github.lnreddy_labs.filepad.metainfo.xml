@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lnreddy_labs.filepad</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>FilePad</name>
+  <summary>Fast, multi-format desktop Notepad alternative built with Rust and GPUI</summary>
+  <description>
+    <p>
+      FilePad is a lightweight, native desktop text editor and multi-format file inspector built
+      with Rust and GPUI. It opens large log files instantaneously with streaming window editing
+      and includes built-in viewers for JSON, CSV/TSV, Markdown, SQLite databases, archives,
+      spreadsheets, images, and hex dumps.
+    </p>
+    <ul>
+      <li>Instant streaming window editing for 16 MB – 200 MB+ files with atomic save</li>
+      <li>Multi-cursor editing, regex Find/Replace in Files, and stateful syntax highlighting</li>
+      <li>Built-in viewers for Markdown, JSON/TOML/YAML/XML, CSV/TSV, XLSX/ODS, SQLite, ZIP/TAR/GZIP/ZSTD, images, and hex</li>
+      <li>Offline diff viewer, crash recovery, and dark/light themes</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">filepad.desktop</launchable>
+  <url type="homepage">https://github.com/lnreddy-labs/filepad</url>
+  <url type="bugtracker">https://github.com/lnreddy-labs/filepad/issues</url>
+  <url type="vcs-browser">https://github.com/lnreddy-labs/filepad</url>
+  <developer id="io.github.lnreddy_labs">
+    <name>lnreddy-labs</name>
+  </developer>
+  <categories>
+    <category>Utility</category>
+    <category>TextEditor</category>
+    <category>Development</category>
+  </categories>
+  <provides>
+    <binary>filepad</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.5.0" date="2026-12-29">
+      <description>
+        <p>Major multi-format editor upgrade with Rope buffer, CommonMark/GFM Markdown, diff viewer, file watching, multi-format archives, spreadsheet inspection, and cross-platform packaging.</p>
+      </description>
+    </release>
+  </releases>
+</component>

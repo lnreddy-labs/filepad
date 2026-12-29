@@ -178,7 +178,7 @@
 
     const enc = new TextEncoder();
     const strings = [
-      [0x40, 'FILEPAD_FW_v0.4.0'],
+      [0x40, 'FILEPAD_FW_v0.5.0'],
       [0x58, 'target=x86_64-win'],
       [0x70, 'BOOT_OK;WIN=256KB'],
       [0x88, 'ATOMIC_SPLICE=1'],
@@ -192,7 +192,7 @@
       buf.set(enc.encode(str), off);
     });
     // End-of-header sentinel bytes
-    buf.set([0xde, 0xad, 0xbe, 0xef, 0x00, 0x04, 0x00, 0x00], 0xf8);
+    buf.set([0xde, 0xad, 0xbe, 0xef, 0x00, 0x05, 0x00, 0x00], 0xf8);
     return buf;
   }
 
@@ -214,26 +214,29 @@
 
   const SAMPLE_JSON_RAW = JSON.stringify(
     {
-      service: 'filepad-indexer',
-      version: '0.4.0',
+      service: 'filepad-workspace',
+      version: '0.5.0',
+      platforms: ['Windows', 'macOS', 'Linux'],
       streaming: {
         enabled: true,
         thresholdMb: 16,
         windowBytes: 262144,
         atomicSpliceSave: true,
-        searchChunkBytes: 524288,
+        liveTailFollow: true,
       },
-      encodings: ['UTF-8', 'UTF-8 BOM', 'UTF-16LE', 'UTF-16BE', 'Windows-1252'],
-      viewModes: ['Raw', 'Preview', 'Split', 'Hex'],
-      telemetry: {
-        endpoint: null,
+      privacy: {
         offlineOnly: true,
-        maxCrashReports: 0,
+        aiBloat: false,
+        telemetryEndpoint: null,
+        recoveryExcludes: ['.env*', '*.pem', '*.key', 'id_rsa'],
       },
+      themes: ['Dark', 'Light', 'HighContrast', 'System'],
+      inspectors: ['JSON/JSONL', 'CSV/Excel', 'SQLite SQL', 'Logs', 'Parquet', 'Hex', 'Archives', 'DevTools'],
       shortcuts: {
         quickOpen: 'Ctrl+P',
+        commandPalette: 'Ctrl+Shift+P',
         findInFiles: 'Ctrl+Shift+F',
-        goToLine: 'Ctrl+G',
+        bookmarks: 'Ctrl+F2',
       },
     },
     null,
@@ -241,31 +244,31 @@
   );
 
   const SAMPLE_MD_RAW = [
-    '# Filepad v0.4.0 Release Notes',
+    '# Filepad v0.5.0 Release Notes',
     '',
-    'Filepad is a **native Rust + GPUI** editor built for both everyday notes and **200 MB+ streaming files** without Electron overhead.',
+    'Filepad is a **100% offline, native Rust + GPUI** editor for Windows, macOS, and Linux—zero AI bloat, zero telemetry, zero Electron.',
     '',
     '## Highlights',
     '',
-    '- Instant **256 KB disk windows** for files larger than 16 MB',
-    '- In-place window editing with atomic `Ctrl+S` splice saves',
-    '- Live log filtering for `ERROR`, `WARN`, and `INFO` levels',
-    '- Built-in table view for CSV, collapsible tree for JSON, and hex inspector',
+    '- **Daily-Driver Superpowers**: Auto-titled persistent scratchpads, built-in side-by-side & semantic JSON/YAML diff, bookmarks, macros, and code folding',
+    '- **True Portable Mode & CLI**: Drop `portable.flag` (or pass `--portable`), pipe `cmd | filepad -`, and route opens via Single-Instance IPC',
+    '- **Unified Native Inspectors**: JSONPath & JSONL, Excel `.xlsx`/`.ods` + CSV stats, read-only SQLite SQL runner, Apache Parquet, `.tar.gz`/`.zst` archives, and Offline Dev Tools (JWT, X.509, `.env`, `.har`, `.ipynb`)',
+    '- **Scale Without Stalling**: Async 256 KB streaming windows, live OS `notify` reload, and streaming `tail -f` with Error-Density Minimap',
     '',
-    '> Zero telemetry, zero background daemons, and a single 7.5 MB portable binary.',
+    '> Zero telemetry, zero forced AI, and memory-safe Rust binaries for Windows, macOS, and Linux.',
     '',
     '## Checklist',
     '',
-    '- [x] Upgrade `zip` crate dependency to `9.0.5`',
-    '- [x] Verify SHA-256 checksum on Windows x86_64 release',
-    '- [ ] Add signed macOS universal build',
+    '- [x] Cross-platform builds for Windows x86_64, macOS arm64/x86_64, and Linux x86_64',
+    '- [x] Built-in side-by-side diff, bookmarks, macros, and `pulldown-cmark` Markdown',
+    '- [x] Offline Dev Tools drawer for JWT, Base64, X.509, `.env`, `.har`, and `.ipynb`',
     '',
     '## Streaming Window Example',
     '',
     '```rust',
-    'pub fn read_window(file: &mut File, offset: u64) -> io::Result<WindowSlice> {',
-    '    let buf = read_aligned_utf8(file, offset, 262_144)?;',
-    '    Ok(WindowSlice { offset, bytes: buf })',
+    'pub fn read_text_window_aligned(path: &Path, offset: u64, enc: Encoding) -> io::Result<TextWindow> {',
+    '    let slice = read_aligned_slice(path, offset, 262_144)?;',
+    '    Ok(decode_with_offset_map(slice, enc))',
     '}',
     '```',
   ].join('\n');
@@ -1408,7 +1411,7 @@
       const data = await res.json();
       if (!data || typeof data !== 'object') return;
 
-      const tag = typeof data.tag === 'string' && data.tag.trim() ? data.tag.trim() : 'v0.4.0';
+      const tag = typeof data.tag === 'string' && data.tag.trim() ? data.tag.trim() : 'v0.5.0';
       const sizeText = formatBytes(data.windowsAsset?.size);
 
       document.querySelectorAll('[data-release-tag]').forEach((el) => {
@@ -1466,7 +1469,7 @@
         }
       }
     } catch {
-      // Gracefully keep static v0.4.0 fallback content.
+      // Gracefully keep static v0.5.0 fallback content.
     }
   }
 

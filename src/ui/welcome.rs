@@ -3,6 +3,18 @@ use gpui::{
     AnyElement, ClickEvent, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px,
 };
 use std::path::PathBuf;
+use std::rc::Rc;
+
+fn primary_mod_prefix() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Cmd"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Ctrl"
+    }
+}
 
 pub fn render_welcome<FNew, FOpen, FRecent>(
     theme: &Theme,
@@ -17,19 +29,56 @@ where
     FOpen: Fn(&ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     FRecent: Fn(PathBuf, &mut gpui::Window, &mut gpui::App) + 'static,
 {
+    let m = primary_mod_prefix();
     let shortcuts = [
-        ("New File", "Ctrl+N"),
-        ("Open File", "Ctrl+O"),
-        ("Find", "Ctrl+F"),
-        ("Commands", "Ctrl+Shift+P"),
-        ("Theme", "Ctrl+Shift+T"),
+        ("New Scratchpad", format!("{m}+N")),
+        ("Open File", format!("{m}+O")),
+        ("Quick Open (:line)", format!("{m}+P")),
+        ("Find & Replace", format!("{m}+F")),
+        ("Command Palette", format!("{m}+Shift+P")),
+        ("Cycle Theme", format!("{m}+Shift+T")),
     ];
+
+    let capabilities = [
+        ("100% Offline", "Zero AI bloat, zero telemetry"),
+        ("Scratchpads", "Auto-saved & auto-titled notes"),
+        ("Built-in Diff", "Text & semantic JSON/YAML/TOML"),
+        ("Data Viewers", "JSONL · Parquet · XLSX · SQLite"),
+        ("Dev Tools", "JWT · Base64 · X.509 · SHA-256"),
+        ("Huge Files", "GB-scale streaming & hex view"),
+    ];
+
+    let mut cap_grid = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .justify_center()
+        .gap(px(8.0))
+        .max_w(px(540.0));
+
+    for (title, desc) in capabilities {
+        cap_grid = cap_grid.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .w(px(172.0))
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .bg(theme.bg_surface)
+                .border_1()
+                .border_color(theme.border_subtle)
+                .child(div().text_xs().text_color(theme.text_accent).child(title))
+                .child(div().text_xs().text_color(theme.text_muted).child(desc)),
+        );
+    }
 
     let mut shortcut_list = div()
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .w(px(280.0))
+        .w(px(300.0))
         .pt(px(12.0))
         .border_t_1()
         .border_color(theme.border_subtle);
@@ -67,7 +116,8 @@ where
         .items_center()
         .justify_center()
         .size_full()
-        .gap(px(22.0))
+        .gap(px(18.0))
+        .px(px(24.0))
         .bg(theme.bg_app)
         .child(
             div()
@@ -84,8 +134,14 @@ where
                 .child(
                     div()
                         .text_xs()
+                        .text_color(theme.text_secondary)
+                        .child("Fast, 100% offline multi-format editor — zero AI bloat."),
+                )
+                .child(
+                    div()
+                        .text_xs()
                         .text_color(theme.text_muted)
-                        .child("Drop any file here, or start a new buffer."),
+                        .child("Drop any file here, open a folder, or start a scratchpad."),
                 ),
         )
         .child(
@@ -121,9 +177,10 @@ where
                         .cursor_pointer()
                         .hover(|s| s.bg(theme.bg_elevated))
                         .on_click(on_new)
-                        .child("New File"),
+                        .child("New Scratchpad"),
                 ),
-        );
+        )
+        .child(cap_grid);
 
     if recovered_count > 0 {
         let label = if recovered_count == 1 {
@@ -146,12 +203,12 @@ where
     }
 
     if !recent_files.is_empty() {
-        let on_open_recent = std::rc::Rc::new(on_open_recent);
+        let on_open_recent = Rc::new(on_open_recent);
         let mut recent_list = div()
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .w(px(360.0))
+            .w(px(380.0))
             .pt(px(12.0))
             .border_t_1()
             .border_color(theme.border_subtle)

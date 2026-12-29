@@ -6,12 +6,12 @@
     <title>Filepad — Open a 200 MB Log in Milliseconds</title>
     <meta
       name="description"
-      content="Filepad is a 7.5 MB native Rust + GPUI editor for logs, CSV, JSON, SQLite, ZIP, Markdown, and hex. Open 200 MB+ files instantly with in-place streaming window editing. No Electron."
+      content="Filepad is a fast, 100% offline, memory-safe Rust + GPUI editor for Windows, macOS, and Linux—zero AI bloat, zero telemetry, zero Electron. Open 200 MB+ logs, JSON/JSONL, CSV/Excel, SQLite, Parquet, Markdown, archives, and hex natively."
     />
     <meta property="og:title" content="Filepad — Open a 200 MB Log in Milliseconds" />
     <meta
       property="og:description"
-      content="One 7.5 MB native editor for logs, CSV, JSON, SQLite, ZIP and hex. Open and edit 200 MB+ files natively with zero Electron bloat."
+      content="100% offline, zero AI bloat, native Rust + GPUI editor for Windows, macOS, and Linux. Streaming 200 MB+ files, built-in diff, persistent scratchpads, and unified inspectors for JSON, CSV/Excel, SQLite, Parquet, logs, archives, and hex."
     />
     <meta property="og:type" content="website" />
     <meta name="theme-color" content="#0b0e14" />
@@ -52,7 +52,7 @@
           </a>
 
           <a
-            href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip"
+            href="https://github.com/lnreddy-labs/filepad/releases/download/v0.5.0/filepad-windows-x86_64.zip"
             class="btn btn-primary btn-nav-cta"
             id="nav-download-cta"
             data-download-link
@@ -97,22 +97,24 @@
           <div class="hero-copy">
             <p class="eyebrow">
               <span class="eyebrow-dot" aria-hidden="true"></span>
-              OPEN SOURCE &middot; NATIVE RUST
+              100% OFFLINE &middot; ZERO AI BLOAT &middot; ZERO TELEMETRY &middot; RUST
             </p>
             <h1>Open a 200 MB log in milliseconds.</h1>
             <p class="hero-lead">
-              One 7.5 MB native editor for logs, CSV, JSON, SQLite, ZIP and hex. No Electron.
+              A lean native Rust + GPUI editor for Windows, macOS, and Linux&mdash;with built-in
+              diff, persistent scratchpads, and native inspectors for logs, JSON, CSV/Excel,
+              SQLite, Parquet, archives, and hex. No Electron.
             </p>
 
             <div class="hero-actions">
               <a
-                href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip"
+                href="https://github.com/lnreddy-labs/filepad/releases/download/v0.5.0/filepad-windows-x86_64.zip"
                 class="btn btn-primary btn-hero-download"
                 id="hero-download-btn"
                 data-download-link
               >
                 <span class="btn-title">Download for Windows</span>
-                <span class="btn-meta" data-release-meta>v0.4.0 &middot; 7.5 MB &middot; x86_64</span>
+                <span class="btn-meta" data-release-meta>v0.5.0 &middot; Portable &middot; x86_64</span>
               </a>
               <a
                 href="https://github.com/lnreddy-labs/filepad"
@@ -129,13 +131,14 @@
             </div>
 
             <p class="hero-caption">
-              <a href="#download">macOS &amp; Linux: build from source</a>
+              <a href="#download">Windows, macOS (Apple Silicon &amp; Intel) &amp; Linux releases &middot; True Portable Mode &amp; CLI</a>
             </p>
 
             <ul class="hero-chips" aria-label="Key specifications">
-              <li class="stat-chip"><span data-asset-size>7.5 MB</span> binary</li>
-              <li class="stat-chip">15+ formats</li>
-              <li class="stat-chip">256 KB windows</li>
+              <li class="stat-chip">100% Offline &amp; Zero AI</li>
+              <li class="stat-chip">Win &middot; macOS &middot; Linux</li>
+              <li class="stat-chip">25+ Formats</li>
+              <li class="stat-chip">Portable &amp; CLI</li>
               <li class="stat-chip">No Electron</li>
             </ul>
           </div>
@@ -480,40 +483,70 @@
       <section class="section" id="large-files">
         <div class="container">
           <div class="section-head">
-            <p class="eyebrow">Engineered for Scale</p>
-            <h2>Open and edit 200 MB+ files without freezing your machine.</h2>
+            <p class="eyebrow">Engineered for Scale &amp; Daily Driving</p>
+            <h2>Fast, private, and built for real daily work.</h2>
             <p class="section-lead">
-              Most editors try to load the entire file into RAM and stall on every keystroke.
-              Filepad switches automatically to disk-window streaming above 16 MB&mdash;and lets you
-              edit any text window in place with atomic saves.
+              Most editors bloat into cloud-connected browsers or stall on multi-hundred-megabyte
+              files. Filepad combines a memory-safe Rust + GPUI core with daily-driver superpowers
+              and non-blocking disk streaming above 16 MB.
             </p>
           </div>
 
           <div class="arch-grid">
             <article class="arch-card">
               <span class="step-num">01</span>
-              <h3>Instant 256 KB Disk Windows</h3>
+              <h3>100% Offline, Zero AI, Zero Telemetry</h3>
               <p>
-                Files over 16 MB open immediately by reading a UTF-8 boundary-aligned 256 KB slice
-                from disk. Jump to any byte offset, hex address, or percentage in one keystroke.
+                Memory-safe Rust with zero forced AI panels, zero cloud accounts, and zero
+                background telemetry. Atomic <code>0o600</code> writes automatically exclude
+                <code>.env</code>, <code>.pem</code>, and <code>.key</code> secrets from crash
+                recovery.
               </p>
             </article>
             <article class="arch-card">
               <span class="step-num">02</span>
-              <h3>Full-File Streaming Search</h3>
+              <h3>Cross-Platform, Portable &amp; CLI-Native</h3>
               <p>
-                Search across the entire file on disk using overlapping 512 KB chunks&mdash;plain
-                text, case-sensitive, whole-word, or regular expressions&mdash;without missing
-                boundary matches.
+                Native builds for Windows, macOS (<code>Cmd</code> shortcuts &amp;
+                <code>.app</code>), and Linux. Drop a <code>portable.flag</code> (or pass
+                <code>--portable</code>) for USB mode, pipe <code>cmd | filepad -</code>, or jump
+                via <code>filepad file:42:8</code> with Single-Instance IPC.
               </p>
             </article>
             <article class="arch-card">
               <span class="step-num">03</span>
-              <h3>In-Place Window Editing &amp; Atomic Save</h3>
+              <h3>256 KB Streaming Windows &amp; Live <code>tail -f</code></h3>
               <p>
-                Click <strong>Edit window</strong> on any text, log, CSV, JSON, or code file. When
-                you press <code>Ctrl+S</code>, Filepad streams prefix + edited slice + suffix to a
-                sibling temp file and atomically replaces the original.
+                Files over 16 MB open instantly in UTF-8-aligned 256 KB slices with async
+                512 KB streaming search, OS <code>notify</code> live-reload, streaming
+                <code>tail -f</code>, and atomic in-place splice saves on <code>Ctrl+S</code>.
+              </p>
+            </article>
+            <article class="arch-card">
+              <span class="step-num">04</span>
+              <h3>Auto-Titled Scratchpads &amp; 2-Pane Split</h3>
+              <p>
+                Open a tab and type immediately&mdash;scratchpads auto-title from their first line
+                and persist across restarts. Pin tabs, reopen closed tabs, or edit two tabs
+                side-by-side in 2-pane split.
+              </p>
+            </article>
+            <article class="arch-card">
+              <span class="step-num">05</span>
+              <h3>Built-In Side-by-Side &amp; Semantic Diff</h3>
+              <p>
+                Compare open tabs, clipboard text, or unsaved changes vs. disk with unified or
+                side-by-side gutters, inline word diffs, hunk jumping, and key-sorted Semantic
+                JSON/YAML diffing.
+              </p>
+            </article>
+            <article class="arch-card">
+              <span class="step-num">06</span>
+              <h3>Bookmarks, Macros, Folding &amp; Multi-Cursor</h3>
+              <p>
+                Mark all search matches to copy or delete bookmarked/unmarked lines, record and
+                replay keystroke macros, fold brace/indent/XML blocks, edit with
+                <code>Alt+Click</code> multi-cursor, and run async Find &amp; Replace in Files.
               </p>
             </article>
           </div>
@@ -523,11 +556,12 @@
       <section class="section section-alt" id="formats">
         <div class="container">
           <div class="section-head">
-            <p class="eyebrow">Built-In Format Intelligence</p>
-            <h2>Every file gets the right view&mdash;automatically.</h2>
+            <p class="eyebrow">Unified Native Inspectors</p>
+            <h2>Every file gets the right inspector&mdash;automatically.</h2>
             <p class="section-lead">
-              Extension, shebang, and content sniffing detect your file type, encoding (UTF-8, BOM,
-              UTF-16 LE/BE, Windows-1252), and line endings (LF, CRLF, CR, Mixed) on open.
+              Extension, shebang, content sniffing, and magic-byte detection automatically identify
+              your format, encoding (UTF-8, BOM, UTF-16 LE/BE, Windows-1252, CJK), and line endings
+              on open&mdash;backed by a bounded LRU cache with zero per-frame disk I/O.
             </p>
           </div>
 
@@ -539,24 +573,12 @@
                   <polyline points="8 6 2 12 8 18" />
                 </svg>
               </div>
-              <h3>Code &amp; Multi-Cursor Editing</h3>
+              <h3>Code, Folding &amp; Themes</h3>
               <p>
-                Syntax highlighting, bracket pair matching, <code>Alt+Click</code> multi-cursor and
-                column block editing, delta undo/redo, word wrap, and regex Find &amp; Replace.
-              </p>
-            </article>
-
-            <article class="feature-card">
-              <div class="feature-icon accent-green" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="3" y="3" width="18" height="18" rx="2" />
-                  <path d="M3 9h18M3 15h18M9 3v18" />
-                </svg>
-              </div>
-              <h3>CSV &amp; TSV Table Editor</h3>
-              <p>
-                Automatic delimiter sniffing, sticky headers, column sorting, inline cell editing
-                with RFC-4180 quoting, plus one-click export to JSON or Markdown tables.
+                Stateful multi-line syntax highlighting across 25+ languages, brace/indent/XML
+                folding, string-aware bracket matching, <code>Alt+Click</code> multi-cursor,
+                whitespace/indent guides, and Dark, Light, WCAG AAA High-Contrast &amp; System
+                themes.
               </p>
             </article>
 
@@ -567,38 +589,26 @@
                   <path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1" />
                 </svg>
               </div>
-              <h3>JSON, YAML, TOML &amp; XML</h3>
+              <h3>JSON, JSONC &amp; JSONL</h3>
               <p>
-                Collapsible tree explorer, live line/column syntax validation banners, one-click
-                pretty-print formatting, and JSON minification.
+                Comment-aware JSONC validation, interactive JSONPath (<code>$.items[*].id</code>,
+                <code>..email</code>) and substring tree filters, 1-click Array-to-Table view,
+                paginated JSONL/NDJSON inspector, Sort Keys, and Copy Path/Value.
               </p>
             </article>
 
             <article class="feature-card">
-              <div class="feature-icon accent-red" aria-hidden="true">
+              <div class="feature-icon accent-green" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M3 12h4l3-8 4 16 3-8h4" />
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="M3 9h18M3 15h18M9 3v18" />
                 </svg>
               </div>
-              <h3>Color-Coded Log Viewer</h3>
+              <h3>CSV, TSV &amp; Excel (<code>.xlsx</code> / <code>.ods</code>)</h3>
               <p>
-                Automatic level classification (<code>ERROR</code>, <code>WARN</code>,
-                <code>INFO</code>, <code>DEBUG</code>, <code>TRACE</code>), filter chips with
-                counts, and live file-follow tailing.
-              </p>
-            </article>
-
-            <article class="feature-card">
-              <div class="feature-icon accent-teal" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="4" y="4" width="16" height="16" rx="2" />
-                  <path d="M9 9h2v2H9zM13 9h2v2h-2zM9 13h2v2H9zM13 13h2v2h-2z" />
-                </svg>
-              </div>
-              <h3>Hex + ASCII Inspector</h3>
-              <p>
-                Paginated 16-byte hex dump for binary or streaming files with live byte inspector
-                (uint8/16/32 LE &amp; BE, float32) and hex/ASCII search.
+                Auto delimiter sniffing, sticky headers, global full-dataset sort &amp; per-column
+                filters, No-Header toggle, live column stats (null%, distinct, min/max/sum/avg),
+                multi-sheet Excel/ODS browsing, and CSV/JSON/Markdown export.
               </p>
             </article>
 
@@ -610,10 +620,89 @@
                   <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3" />
                 </svg>
               </div>
-              <h3>Markdown, Images, ZIP &amp; SQLite</h3>
+              <h3>SQLite Inspector &amp; SQL Runner</h3>
               <p>
-                Side-by-side Markdown preview, PNG/JPEG/GIF/BMP image metadata viewer, ZIP archive
-                entry browser, and read-only paginated SQLite table explorer.
+                Safe read-only SQLite explorer (<code>PRAGMA query_only = ON</code>) with an
+                interactive ad-hoc SQL query runner, Schema/DDL/Views/Indexes/FKs inspector,
+                sort/filter, Open BLOB in Hex, and CSV/JSON/Markdown export.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-red" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 12h4l3-8 4 16 3-8h4" />
+                </svg>
+              </div>
+              <h3>Logs, ANSI &amp; Density Minimap</h3>
+              <p>
+                Multi-level filter chips, regex include/exclude, multiline stack-trace grouping,
+                full ANSI SGR colors, structured JSONL log mode, live <code>tail -f</code>, and a
+                clickable Error-Density Minimap.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-amber" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <line x1="8" y1="13" x2="16" y2="13" />
+                  <line x1="8" y1="17" x2="13" y2="17" />
+                </svg>
+              </div>
+              <h3>Markdown, YAML, TOML &amp; XML</h3>
+              <p>
+                <code>pulldown-cmark</code> GFM preview with clickable task checkboxes, local
+                images, callouts, TOC outline, and URI-sanitized HTML export&mdash;plus collapsible
+                YAML/TOML/XML trees with 1-click JSON &harr; YAML &harr; TOML conversion.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-teal" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="4" y="4" width="16" height="16" rx="2" />
+                  <path d="M9 9h2v2H9zM13 9h2v2h-2zM9 13h2v2H9zM13 13h2v2h-2z" />
+                </svg>
+              </div>
+              <h3>Hex, Binary &amp; Strings</h3>
+              <p>
+                Clickable per-byte Hex + ASCII dump with LE/BE Data Inspector
+                (<code>u8</code>&ndash;<code>u64</code>, <code>f32</code>/<code>f64</code>,
+                UTF-8/16, Unix UTC, C-strings), wildcard hex search (<code>DE ?? BE</code>),
+                magic-header badge, Strings view, and Copy As Hex/C-Array/Base64.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-blue" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21 8v13H3V8" />
+                  <path d="M1 3h22v5H1z" />
+                  <path d="M10 12h4" />
+                </svg>
+              </div>
+              <h3>Archives, Images, SVG &amp; Parquet</h3>
+              <p>
+                Browse &amp; zip-slip-safely extract <code>.zip</code>, <code>.tar.gz</code>, and
+                <code>.zst</code>; inspect WebP/ICO/PNG/JPEG with EXIF drawer &amp; checkerboard;
+                split-preview SVG; and preview Apache Parquet schemas &amp; rows natively.
+              </p>
+            </article>
+
+            <article class="feature-card">
+              <div class="feature-icon accent-green" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+                </svg>
+              </div>
+              <h3>Offline Dev Tools Drawer</h3>
+              <p>
+                100% local Smart-Detect drawer for JWT decoding &amp; expiry checks,
+                Base64/URL/Hex/SHA-256, epoch &harr; ISO-8601, X.509 PEM/DER chains,
+                <code>.env</code> secret masking, <code>.har</code> Copy as cURL, and
+                <code>.ipynb</code> notebooks.
               </p>
             </article>
           </div>
@@ -628,14 +717,14 @@
           </div>
 
           <div class="shortcuts-grid">
-            <div class="shortcut-row"><kbd>Ctrl+P</kbd><span>Quick Open files in workspace</span></div>
-            <div class="shortcut-row"><kbd>Ctrl+Shift+P</kbd><span>Command Palette</span></div>
-            <div class="shortcut-row"><kbd>Ctrl+F / Ctrl+H</kbd><span>Find &amp; Replace (Regex / Whole Word)</span></div>
-            <div class="shortcut-row"><kbd>Ctrl+Shift+F</kbd><span>Find in Files across folder</span></div>
-            <div class="shortcut-row"><kbd>Ctrl+G</kbd><span>Go to Line or Jump to Offset / %</span></div>
-            <div class="shortcut-row"><kbd>Ctrl+1..4</kbd><span>Switch Raw / Preview / Split / Hex</span></div>
-            <div class="shortcut-row"><kbd>Alt+Click</kbd><span>Add cursor / Column block select</span></div>
-            <div class="shortcut-row"><kbd>Ctrl+Shift+T</kbd><span>Toggle Dark &amp; Light themes</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+P / Cmd+P</kbd><span>Quick Open files, open tabs &amp; <code>:line</code> jump</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+Shift+P</kbd><span>Command Palette (45+ actions, Diff, Macros, Themes)</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+F / Ctrl+H</kbd><span>Find &amp; Replace (Regex, Preserve Case, In Sel, Mark All)</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+Shift+F</kbd><span>Async Find &amp; Replace in Files (<code>.gitignore</code> &amp; globs)</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+G</kbd><span>Go to Line, Hex Offset (<code>0x...</code>), or File <code>%</code></span></div>
+            <div class="shortcut-row"><kbd>Ctrl+1..4</kbd><span>Switch Raw / Preview / Split / Hex views</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+F2 / F2</kbd><span>Toggle &amp; jump Bookmarks (<code>Shift+F2</code> prev)</span></div>
+            <div class="shortcut-row"><kbd>Ctrl+Shift+T / Ctrl+,</kbd><span>Reopen Closed Tab &amp; Open Settings</span></div>
           </div>
         </div>
       </section>
@@ -645,22 +734,24 @@
           <div class="download-panel">
             <div class="download-main">
               <p class="eyebrow">Latest Release</p>
-              <h2>Download Filepad <span data-release-tag>v0.4.0</span></h2>
+              <h2>Download Filepad <span data-release-tag>v0.5.0</span></h2>
               <p class="download-desc">
-                Portable Windows x86_64 archive (<span data-asset-size>7.5 MB</span>)&mdash;unzip
-                and run <code>filepad.exe</code> with zero installer or runtime dependencies.
+                Native binaries for Windows (<code>x86_64</code>), macOS (<code>aarch64</code> /
+                <code>x86_64</code> <code>.app</code>), and Linux (<code>x86_64</code>)&mdash;zero
+                runtime dependencies. Add a <code>portable.flag</code> file beside the binary for
+                True Portable Mode.
               </p>
 
               <ul class="release-highlights" id="release-highlights">
-                <li>In-place streaming window editing for 16 MB &ndash; 200 MB+ text files with atomic save</li>
-                <li>Multi-cursor and column block editing with Alt+Click and Alt+Drag</li>
-                <li>Streaming search and instant jump to byte offset or percentage</li>
-                <li>Built-in viewers for Images, ZIP archives, SQLite databases, and editable CSV tables</li>
+                <li>100% offline, zero AI bloat, zero telemetry&mdash;cross-platform Windows, macOS (Cmd shortcuts), and Linux</li>
+                <li>Persistent auto-titled scratchpads, built-in side-by-side &amp; semantic JSON/YAML diff, bookmarks, macros, and code folding</li>
+                <li>True Portable Mode (<code>portable.flag</code> / <code>--portable</code>), CLI &amp; <code>stdin</code> piping, and Single-Instance IPC</li>
+                <li>Unified inspectors for JSONPath/JSONL, Excel/CSV stats, read-only SQLite SQL runner, Parquet, <code>.tar.gz</code>/<code>.zst</code>, and Offline Dev Tools (JWT, X.509, <code>.env</code>, <code>.har</code>, <code>.ipynb</code>)</li>
               </ul>
 
               <div class="download-buttons">
                 <a
-                  href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip"
+                  href="https://github.com/lnreddy-labs/filepad/releases/download/v0.5.0/filepad-windows-x86_64.zip"
                   class="btn btn-primary btn-lg"
                   id="download-zip-btn"
                   data-download-link
@@ -675,22 +766,22 @@
                   id="all-releases-btn"
                   data-all-releases-url
                 >
-                  All Releases
+                  All Platforms &amp; Releases
                 </a>
               </div>
 
               <div class="download-sublinks">
                 <a
-                  href="https://github.com/lnreddy-labs/filepad/releases/tag/v0.4.0"
+                  href="https://github.com/lnreddy-labs/filepad/releases/tag/v0.5.0"
                   target="_blank"
                   rel="noopener noreferrer"
                   data-release-url
                 >
-                  Release notes (<span data-release-tag>v0.4.0</span>)
+                  Release notes (<span data-release-tag>v0.5.0</span>)
                 </a>
                 <span aria-hidden="true">&middot;</span>
                 <a
-                  href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip.sha256"
+                  href="https://github.com/lnreddy-labs/filepad/releases/download/v0.5.0/filepad-windows-x86_64.zip.sha256"
                   target="_blank"
                   rel="noopener noreferrer"
                   data-sha256-url
@@ -713,12 +804,12 @@
                     Copy
                   </button>
                 </div>
-                <code class="checksum" id="release-sha256">173a557e7dab54cb3b6e6777b181a029f0853643f0a575031f455893e548f969</code>
+                <code class="checksum" id="release-sha256">Published with v0.5.0 release (.sha256)</code>
               </div>
 
               <div class="verify-block">
                 <div class="verify-header">
-                  <span>Build from Source (Windows / Linux / macOS)</span>
+                  <span>Build from Source (Windows / macOS / Linux)</span>
                   <button
                     type="button"
                     class="copy-btn"
@@ -744,7 +835,7 @@ cargo build --release</code></pre>
           <img src="/favicon.svg" alt="" width="20" height="20" />
           <strong>Filepad</strong>
           <span class="footer-sep">&middot;</span>
-          <span class="footer-note">Fast native multi-format desktop editor</span>
+          <span class="footer-note">100% offline native Rust multi-format desktop editor</span>
         </div>
         <div class="footer-links">
           <a href="https://github.com/lnreddy-labs/filepad" target="_blank" rel="noopener noreferrer">Repository</a>
@@ -757,11 +848,11 @@ cargo build --release</code></pre>
 
     <div class="mobile-download-bar" aria-label="Quick download">
       <div class="mobile-bar-info">
-        <span class="mobile-bar-title">Filepad <span data-release-tag>v0.4.0</span></span>
-        <span class="mobile-bar-meta" data-mobile-bar-meta>Windows &middot; 7.5 MB</span>
+        <span class="mobile-bar-title">Filepad <span data-release-tag>v0.5.0</span></span>
+        <span class="mobile-bar-meta" data-mobile-bar-meta>Win &middot; macOS &middot; Linux</span>
       </div>
       <a
-        href="https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip"
+        href="https://github.com/lnreddy-labs/filepad/releases/download/v0.5.0/filepad-windows-x86_64.zip"
         class="btn btn-primary mobile-bar-btn"
         data-download-link
       >

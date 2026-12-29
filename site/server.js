@@ -18,25 +18,24 @@ const GITHUB_TIMEOUT_MS = 4000;
 const SHA_FETCH_TIMEOUT_MS = 2000;
 
 const FALLBACK_RELEASE = Object.freeze({
-  tag: 'v0.4.0',
-  name: 'v0.4.0',
-  publishedAt: '2026-12-27T06:21:06Z',
-  releaseUrl: 'https://github.com/lnreddy-labs/filepad/releases/tag/v0.4.0',
+  tag: 'v0.5.0',
+  name: 'v0.5.0',
+  publishedAt: '2026-12-29T00:00:00Z',
+  releaseUrl: 'https://github.com/lnreddy-labs/filepad/releases/tag/v0.5.0',
   allReleasesUrl: 'https://github.com/lnreddy-labs/filepad/releases',
   repoUrl: 'https://github.com/lnreddy-labs/filepad',
   windowsAsset: Object.freeze({
     name: 'filepad-windows-x86_64.zip',
-    size: 7887666,
-    downloadUrl: 'https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip',
-    sha256: '173a557e7dab54cb3b6e6777b181a029f0853643f0a575031f455893e548f969',
-    sha256Url: 'https://github.com/lnreddy-labs/filepad/releases/download/v0.4.0/filepad-windows-x86_64.zip.sha256',
+    size: 0,
+    downloadUrl: 'https://github.com/lnreddy-labs/filepad/releases/download/v0.5.0/filepad-windows-x86_64.zip',
+    sha256: '',
+    sha256Url: 'https://github.com/lnreddy-labs/filepad/releases/download/v0.5.0/filepad-windows-x86_64.zip.sha256',
   }),
   highlights: Object.freeze([
-    'In-place streaming window editing for 16 MB – 200 MB+ text files with atomic save',
-    'Multi-cursor and column block editing with Alt+Click and Alt+Drag',
-    'Streaming search and instant jump to byte offset or percentage',
-    'Built-in viewers for Images, ZIP archives, SQLite databases, and editable CSV tables',
-    'Regex Find in Files, crash recovery, and dark/light themes',
+    '100% offline, zero AI bloat, zero telemetry — cross-platform Windows, macOS (Cmd shortcuts), and Linux',
+    'Persistent auto-titled scratchpads, built-in side-by-side & semantic JSON/YAML diff, bookmarks, macros, and code folding',
+    'True Portable Mode (portable.flag / --portable), CLI & stdin piping, and Single-Instance IPC',
+    'Unified inspectors for JSONPath/JSONL, Excel/CSV stats, read-only SQLite SQL runner, Parquet, .tar.gz/.zst, and Offline Dev Tools (JWT, X.509, .env, .har, .ipynb)',
   ]),
 });
 
@@ -80,6 +79,8 @@ const SECURITY_HEADERS = Object.freeze({
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'X-Frame-Options': 'DENY',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
 });
 
 const fileCache = new Map();
@@ -233,6 +234,76 @@ async function fetchSha256FromAsset(shaUrl) {
   }
 }
 
+function cleanMarkdownText(line) {
+  let text = line.trim();
+  // Strip markdown links [label](url) -> label
+  text = text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  // Strip inline images ![alt](url) -> alt
+  text = text.replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1');
+  // Strip trailing GitHub auto-generated PR attribution (" by @user in https://...")
+  text = text.replace(/\s+by\s+@[a-zA-Z0-9_-]+\s+in\s+https?:\/\/\S+$/i, '');
+  // Strip bold/italic/code/strikethrough markers
+  text = text.replace(/(\*\*|__|~~|`)/g, '');
+  // Collapse whitespace
+  text = text.replace(/\s+/g, ' ').trim();
+  if (text.length > 160) {
+    text = `${text.slice(0, 157).trimEnd()}...`;
+  }
+  return text;
+}
+
+function parseReleaseHighlights(body, maxItems = 6) {
+  if (typeof body !== 'string' || !body.trim()) return [];
+
+  const bullets = [];
+  const paragraphs = [];
+  const seen = new Set();
+  let inCodeFence = false;
+
+  for (const rawLine of body.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence || !trimmed) continue;
+    // Skip HTML comments, horizontal rules, markdown headings, tables, and GitHub changelog links
+    if (
+      trimmed.startsWith('<!--') ||
+      /^[-*_]{3,}$/.test(trimmed) ||
+      /^#{1,6}\s/.test(trimmed) ||
+      trimmed.startsWith('|') ||
+      /^(\*\*)?Full Changelog(\*\*)?:/i.test(trimmed) ||
+      /^SHA-?256\b/i.test(trimmed) ||
+      /^[a-f0-9]{64}\b/i.test(trimmed)
+    ) {
+      continue;
+    }
+
+    const bulletMatch = trimmed.match(/^(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?(.+)$/);
+    if (bulletMatch) {
+      const cleaned = cleanMarkdownText(bulletMatch[1]);
+      const key = cleaned.toLowerCase();
+      if (cleaned.length >= 6 && !seen.has(key)) {
+        seen.add(key);
+        bullets.push(cleaned);
+        if (bullets.length >= maxItems) break;
+      }
+      continue;
+    }
+
+    const cleaned = cleanMarkdownText(trimmed);
+    const key = cleaned.toLowerCase();
+    if (cleaned.length >= 12 && !seen.has(key)) {
+      seen.add(key);
+      paragraphs.push(cleaned);
+    }
+  }
+
+  if (bullets.length > 0) return bullets.slice(0, maxItems);
+  return paragraphs.slice(0, maxItems);
+}
+
 async function fetchLatestReleaseFromGitHub() {
   const res = await fetch(GITHUB_LATEST_RELEASE_URL, {
     headers: {
@@ -311,6 +382,10 @@ async function fetchLatestReleaseFromGitHub() {
     };
   }
 
+  const parsedHighlights = parseReleaseHighlights(data.body);
+  const highlights =
+    parsedHighlights.length > 0 ? parsedHighlights : [...FALLBACK_RELEASE.highlights];
+
   return {
     tag,
     name,
@@ -319,7 +394,7 @@ async function fetchLatestReleaseFromGitHub() {
     allReleasesUrl: FALLBACK_RELEASE.allReleasesUrl,
     repoUrl: FALLBACK_RELEASE.repoUrl,
     windowsAsset,
-    highlights: [...FALLBACK_RELEASE.highlights],
+    highlights,
   };
 }
 

@@ -6,7 +6,7 @@ Landing page and interactive preview for [Filepad](https://github.com/lnreddy-la
 
 - `index.html`, `styles.css`, `app.js`, `favicon.svg` — landing page, styles (dark & light preview themes), and interactive 5-file demo
 - `assets/fonts/` & `assets/fonts.css` — self-hosted variable latin `.woff2` fonts (`Space Grotesk`, `Inter`, `JetBrains Mono`)
-- `server.js` — Node 22 static server with `GET /api/release` (300s cached GitHub Releases proxy with `v0.4.0` fallback), ETag/`?v=` cache busting, and security headers
+- `server.js` — Node 22 static server with `GET /api/release` (300s cached GitHub Releases proxy with `v0.5.0` fallback), ETag/`?v=` cache busting, and security headers
 - `package.json`, `.gcloudignore` — Cloud Run source packaging config
 
 ## Run locally

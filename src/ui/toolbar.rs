@@ -23,10 +23,29 @@ pub struct ToolbarCallbacks {
     pub on_mode: ToolbarModeAction,
 }
 
+/// Optional Phase 0–3 toolbar toggle states.
+#[derive(Debug, Clone, Default)]
+pub struct ToolbarExtraState {
+    pub diff_active: bool,
+    pub dev_drawer_open: bool,
+    pub two_pane_split: bool,
+    pub has_bookmarks: bool,
+}
+
+/// Optional Phase 0–3 toolbar callbacks (Diff, Dev Tools Drawer, 2-Tab Split, Bookmarks, Settings).
+#[derive(Default)]
+pub struct ToolbarExtraCallbacks {
+    pub on_diff: Option<ToolbarAction>,
+    pub on_toggle_dev_drawer: Option<ToolbarAction>,
+    pub on_toggle_two_pane_split: Option<ToolbarAction>,
+    pub on_bookmarks: Option<ToolbarAction>,
+    pub on_open_settings: Option<ToolbarAction>,
+}
+
 /// Produce a quiet, compact breadcrumb (`parent / file.ext`) instead of a sprawling absolute path.
 fn compact_breadcrumb(doc: &Document) -> String {
     let Some(path) = &doc.path else {
-        return doc.title.clone();
+        return doc.display_title();
     };
     let name = path
         .file_name()
@@ -42,12 +61,35 @@ fn compact_breadcrumb(doc: &Document) -> String {
     }
 }
 
+/// Backwards-compatible toolbar entry point.
 pub fn render_toolbar(
     doc: Option<&Document>,
     word_wrap: bool,
     sidebar_open: bool,
     theme: &Theme,
     cb: ToolbarCallbacks,
+) -> AnyElement {
+    render_toolbar_ex(
+        doc,
+        word_wrap,
+        sidebar_open,
+        ToolbarExtraState::default(),
+        theme,
+        cb,
+        ToolbarExtraCallbacks::default(),
+    )
+}
+
+/// Full Phase 0–3 toolbar with compact, low-clutter buttons for Diff, Dev Tools Drawer,
+/// 2-Tab Split, Bookmarks, and Settings alongside file/edit/view controls.
+pub fn render_toolbar_ex(
+    doc: Option<&Document>,
+    word_wrap: bool,
+    sidebar_open: bool,
+    extra: ToolbarExtraState,
+    theme: &Theme,
+    cb: ToolbarCallbacks,
+    extra_cb: ToolbarExtraCallbacks,
 ) -> AnyElement {
     let path_label = doc
         .map(compact_breadcrumb)
@@ -69,9 +111,8 @@ pub fn render_toolbar(
     let streaming_can_edit = doc
         .map(|d| d.is_streaming && !d.kind.is_binary())
         .unwrap_or(false);
-    let streaming_editing = doc
-        .map(|d| d.is_streaming && !d.read_only)
-        .unwrap_or(false);
+    let streaming_editing = doc.map(|d| d.is_streaming && !d.read_only).unwrap_or(false);
+    let has_bookmarks = extra.has_bookmarks || doc.is_some_and(|d| !d.bookmarks.is_empty());
     let stream_pct = doc
         .map(|d| {
             let pct = (d.stream_offset.saturating_mul(100)) / d.total_file_bytes.max(1);
@@ -115,7 +156,7 @@ pub fn render_toolbar(
         let on_mode_click = on_mode.clone();
         let pill = div()
             .id(SharedString::from(format!("mode-{}", mode.label())))
-            .px(px(9.0))
+            .px(px(8.0))
             .py(px(2.0))
             .rounded(px(4.0))
             .text_xs()
@@ -154,10 +195,11 @@ pub fn render_toolbar(
                       handler: ToolbarAction| {
         let base = div()
             .id(id)
-            .px(px(8.0))
+            .px(px(7.0))
             .py(px(3.0))
             .rounded(px(4.0))
             .text_xs()
+            .whitespace_nowrap()
             .when(active, |el| el.bg(theme.bg_elevated))
             .text_color(if active {
                 theme.text_accent
@@ -177,15 +219,55 @@ pub fn render_toolbar(
         }
     };
 
+    let opt_action_btn = |id: &'static str,
+                          label: &'static str,
+                          enabled: bool,
+                          active: bool,
+                          handler: Option<ToolbarAction>| {
+        let clickable = enabled && handler.is_some();
+        let base = div()
+            .id(id)
+            .px(px(7.0))
+            .py(px(3.0))
+            .rounded(px(4.0))
+            .text_xs()
+            .whitespace_nowrap()
+            .when(active, |el| el.bg(theme.bg_elevated))
+            .text_color(if active {
+                theme.text_accent
+            } else if clickable {
+                theme.text_secondary
+            } else {
+                theme.text_muted
+            })
+            .when(!clickable, |el| el.opacity(0.5));
+        if let Some(cb) = handler.filter(|_| enabled) {
+            base.cursor_pointer()
+                .hover(|s| s.bg(theme.bg_elevated).text_color(theme.text_primary))
+                .on_click(move |ev, window, cx| cb(ev, window, cx))
+                .child(label)
+        } else {
+            base.child(label)
+        }
+    };
+
+    let divider = || {
+        div()
+            .w(px(1.0))
+            .h(px(14.0))
+            .mx(px(3.0))
+            .bg(theme.border_subtle)
+    };
+
     div()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(10.0))
         .h(px(34.0))
         .w_full()
-        .px(px(12.0))
+        .px(px(10.0))
         .bg(theme.bg_toolbar)
         .border_b_1()
         .border_color(theme.border_subtle)
@@ -219,6 +301,7 @@ pub fn render_toolbar(
                 .flex()
                 .flex_row()
                 .items_center()
+                .flex_shrink_0()
                 .gap(px(2.0))
                 .when(is_streaming, |el| {
                     el.child(action_btn(
@@ -261,6 +344,7 @@ pub fn render_toolbar(
                             on_stream_edit,
                         ))
                     })
+                    .child(divider())
                 })
                 .child(action_btn("tb-open", "Open", true, false, on_open))
                 .child(action_btn("tb-save", "Save", doc.is_some(), false, on_save))
@@ -280,6 +364,42 @@ pub fn render_toolbar(
                     doc.is_some(),
                     word_wrap,
                     on_toggle_wrap,
+                ))
+                .child(divider())
+                .child(opt_action_btn(
+                    "tb-diff",
+                    "Diff",
+                    doc.is_some(),
+                    extra.diff_active,
+                    extra_cb.on_diff,
+                ))
+                .child(opt_action_btn(
+                    "tb-two-pane",
+                    "2-Pane",
+                    doc.is_some(),
+                    extra.two_pane_split,
+                    extra_cb.on_toggle_two_pane_split,
+                ))
+                .child(opt_action_btn(
+                    "tb-bookmarks",
+                    if has_bookmarks { "★ Mark" } else { "Mark" },
+                    doc.is_some(),
+                    has_bookmarks,
+                    extra_cb.on_bookmarks,
+                ))
+                .child(opt_action_btn(
+                    "tb-dev-drawer",
+                    "Dev",
+                    true,
+                    extra.dev_drawer_open,
+                    extra_cb.on_toggle_dev_drawer,
+                ))
+                .child(opt_action_btn(
+                    "tb-settings",
+                    "⚙",
+                    true,
+                    false,
+                    extra_cb.on_open_settings,
                 )),
         )
         .when(doc.is_some(), |el| el.child(mode_pills))
