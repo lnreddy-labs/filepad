@@ -12,9 +12,8 @@
 #endif
 
 1 ICON "icon.ico"
-#ifndef FILEPAD_NO_RC_MANIFEST
-1 24 "filepad.manifest"
-#endif
+// Note: gpui 0.3.0 embeds Windows RT_MANIFEST resource #1 via embed-resource;
+// assets/filepad.manifest is kept as reference/standalone metadata only.
 
 1 VERSIONINFO
 FILEVERSION     FILEPAD_VER_MAJOR,FILEPAD_VER_MINOR,FILEPAD_VER_PATCH,0

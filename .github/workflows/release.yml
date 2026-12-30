@@ -115,7 +115,7 @@ jobs:
 
   build-macos:
     name: macOS (${{ matrix.arch }})
-    runs-on: macos-latest
+    runs-on: macos-15
     permissions:
       contents: read
     strategy:
@@ -234,17 +234,23 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [ci, build-windows, build-macos, build-linux]
+    needs: [ci, build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-      - name: Download all release artifacts
+      - name: Download Windows release artifacts
         uses: actions/download-artifact@v4
         with:
+          name: filepad-windows-x86_64
           path: dist
-          merge-multiple: true
+
+      - name: Download Linux release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: filepad-linux-x86_64
+          path: dist
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -253,9 +259,30 @@ jobs:
           files: |
             dist/filepad-windows-x86_64.zip
             dist/filepad-windows-x86_64.zip.sha256
+            dist/filepad-linux-x86_64.tar.gz
+            dist/filepad-linux-x86_64.tar.gz.sha256
+
+  publish-macos-release:
+    name: Attach macOS Release Assets
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-release, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download macOS release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: filepad-macos-*
+          merge-multiple: true
+
+      - name: Upload macOS Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
             dist/filepad-macos-aarch64.tar.gz
             dist/filepad-macos-aarch64.tar.gz.sha256
             dist/filepad-macos-x86_64.tar.gz
             dist/filepad-macos-x86_64.tar.gz.sha256
-            dist/filepad-linux-x86_64.tar.gz
-            dist/filepad-linux-x86_64.tar.gz.sha256
