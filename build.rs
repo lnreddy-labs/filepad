@@ -28,6 +28,7 @@ fn main() {
         let status = Command::new("rc.exe")
             .args([
                 "/nologo",
+                "/DFILEPAD_NO_RC_MANIFEST",
                 &format!("/DFILEPAD_VER_MAJOR={major}"),
                 &format!("/DFILEPAD_VER_MINOR={minor}"),
                 &format!("/DFILEPAD_VER_PATCH={patch}"),
@@ -50,6 +51,17 @@ fn main() {
             Err(e) => {
                 println!(
                     "cargo:warning=could not run rc.exe ({e}); Windows resources not embedded"
+                );
+            }
+        }
+
+        if let Ok(manifest_dir) = std::env::var("CARGO_MANIFEST_DIR") {
+            let manifest_path = PathBuf::from(manifest_dir).join("assets/filepad.manifest");
+            if manifest_path.exists() {
+                println!("cargo:rustc-link-arg-bins=/MANIFEST:EMBED");
+                println!(
+                    "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
+                    manifest_path.display()
                 );
             }
         }
