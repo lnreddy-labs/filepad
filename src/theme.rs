@@ -86,6 +86,7 @@ impl ThemeKind {
 }
 
 /// Parse a `GTK_THEME` string (e.g. `"Adwaita:dark"`, `"Yaru-light"`) into an optional dark-mode hint.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 fn parse_gtk_theme_is_dark(value: &str) -> Option<bool> {
     let lower = value.trim().to_ascii_lowercase();
     if lower.is_empty() {
@@ -104,6 +105,7 @@ fn parse_gtk_theme_is_dark(value: &str) -> Option<bool> {
 ///
 /// The final `;`-delimited numeric token represents the background ANSI color index:
 /// `0..=6` and `8` indicate a dark background; `7` and `9..=15` indicate a light background.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn parse_colorfgbg_is_dark(value: &str) -> Option<bool> {
     let bg_str = value.trim().rsplit(';').next()?.trim();
     let bg: u8 = bg_str.parse().ok()?;
@@ -157,7 +159,7 @@ pub fn detect_system_dark_mode() -> bool {
                 return false;
             }
         }
-        return true;
+        true
     }
 
     #[cfg(target_os = "windows")]
@@ -182,7 +184,7 @@ pub fn detect_system_dark_mode() -> bool {
         {
             return is_dark;
         }
-        return true;
+        true
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
